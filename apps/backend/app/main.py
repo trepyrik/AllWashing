@@ -1,0 +1,45 @@
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+
+import structlog
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.core.config import get_settings
+from app.core.database import engine
+from app.core.redis_client import get_redis
+from app.modules.auth.router import router as auth_router
+from app.modules.car_washes.router import router as car_washes_router
+from app.modules.health.router import router as health_router
+from app.modules.users.router import router as users_router
+
+logger = structlog.get_logger()
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    logger.info("application_started", environment=settings.env)
+    yield
+    await get_redis().aclose()
+    await engine.dispose()
+    logger.info("application_stopped")
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version="0.1.0",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(health_router)
+app.include_router(auth_router, prefix="/api/v1")
+app.include_router(users_router, prefix="/api/v1")
+app.include_router(car_washes_router, prefix="/api/v1")
