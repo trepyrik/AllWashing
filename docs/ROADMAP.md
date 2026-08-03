@@ -57,3 +57,19 @@
 - Security review.
 - Load/smoke/E2E tests.
 - TestFlight / Google Play closed testing.
+
+## Implemented in Sprint 2 foundation
+
+- Company and company-user domain entities.
+- Owner APIs for companies, washes, stations, QR issuance, and tariff publication.
+- Versioned per-program tariffs stored in minor BYN units per minute.
+- Station QR resolution endpoint with wash, station, and current tariff snapshot.
+- Exact millisecond billing accumulator that preserves fractional kopecks.
+- Migration `0002` and enriched Minsk demo seed.
+
+## Next implementation block
+
+- Station reservations with expiration and row locking.
+- Fake and production payment-provider adapters.
+- Payment state machine, idempotency ledger, and webhook inbox.
+- Wash sessions and equipment command outbox.

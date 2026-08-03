@@ -1,11 +1,29 @@
+from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class TariffRateResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    program_id: UUID
+    program_code: str
+    program_name: str
+    price_minor_per_minute: int
+    billing_interval_ms: int
+
+
+class StationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    number: int
+    name: str | None
+    status: str
+    active_tariff_version_id: UUID | None
 
 
 class CarWashResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-
     id: UUID
     name: str
     city: str
@@ -15,3 +33,63 @@ class CarWashResponse(BaseModel):
     is_open_24_7: bool
     minimum_price_minor: int
     distance_meters: int | None = None
+
+
+class CompanyCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=180)
+    legal_name: str | None = Field(default=None, max_length=255)
+    tax_id: str | None = Field(default=None, max_length=32)
+
+
+class CompanyResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    name: str
+    legal_name: str | None
+    tax_id: str | None
+    status: str
+
+
+class CarWashCreate(BaseModel):
+    company_id: UUID
+    name: str = Field(min_length=2, max_length=160)
+    city: str = Field(min_length=2, max_length=100)
+    address: str = Field(min_length=3, max_length=255)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    is_open_24_7: bool = False
+    minimum_price_minor: int = Field(default=500, ge=1, le=1_000_000)
+
+
+class StationCreate(BaseModel):
+    number: int = Field(ge=1, le=999)
+    name: str | None = Field(default=None, max_length=120)
+    controller_station_id: str | None = Field(default=None, max_length=120)
+
+
+class ProgramRateInput(BaseModel):
+    code: str = Field(pattern=r"^[A-Z0-9_]{2,48}$")
+    name: str = Field(min_length=2, max_length=120)
+    price_minor_per_minute: int = Field(ge=0, le=1_000_000)
+    controller_program_id: str | None = Field(default=None, max_length=120)
+
+
+class TariffVersionCreate(BaseModel):
+    name: str = Field(default="Основной тариф", min_length=2, max_length=120)
+    rates: list[ProgramRateInput] = Field(min_length=1, max_length=50)
+
+
+class TariffVersionResponse(BaseModel):
+    id: UUID
+    version: int
+    status: str
+    effective_from: datetime | None
+    rates: list[TariffRateResponse]
+
+
+class QrResolveResponse(BaseModel):
+    qr_version: int
+    car_wash: CarWashResponse
+    station: StationResponse
+    tariff: TariffVersionResponse | None
+    allowed_top_up_amounts_minor: list[int]

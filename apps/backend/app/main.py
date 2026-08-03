@@ -11,6 +11,7 @@ from app.core.redis_client import get_redis
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
 from app.modules.health.router import router as health_router
+from app.modules.owner.router import router as owner_router
 from app.modules.users.router import router as users_router
 
 logger = structlog.get_logger()
@@ -43,3 +44,4 @@ app.include_router(health_router)
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
 app.include_router(car_washes_router, prefix="/api/v1")
+app.include_router(owner_router, prefix="/api/v1")
