@@ -43,9 +43,7 @@ def test_successful_payment_state_path() -> None:
         PaymentStatus.PAID,
     ]
     for next_status in path:
-        PaymentStateMachine.transition(
-            item, expected_status=item.status, new_status=next_status
-        )
+        PaymentStateMachine.transition(item, expected_status=item.status, new_status=next_status)
     assert item.status == PaymentStatus.PAID
 
 
@@ -57,10 +55,23 @@ def test_invalid_transition_is_rejected() -> None:
         )
 
 
-def test_payload_hash_is_deterministic_and_payload_sensitive() -> None:
-    payload = PaymentCreate(
-        reservation_id=uuid4(), amount_minor=1000, payment_method="fake"
+def test_refund_state_path() -> None:
+    item = payment(PaymentStatus.PAID)
+    PaymentStateMachine.transition(
+        item,
+        expected_status=PaymentStatus.PAID,
+        new_status=PaymentStatus.REFUND_PENDING,
     )
+    PaymentStateMachine.transition(
+        item,
+        expected_status=PaymentStatus.REFUND_PENDING,
+        new_status=PaymentStatus.REFUNDED,
+    )
+    assert item.status == PaymentStatus.REFUNDED
+
+
+def test_payload_hash_is_deterministic_and_payload_sensitive() -> None:
+    payload = PaymentCreate(reservation_id=uuid4(), amount_minor=1000, payment_method="fake")
     assert payload_hash(payload) == payload_hash(payload)
     changed = payload.model_copy(update={"amount_minor": 1500})
     assert payload_hash(payload) != payload_hash(changed)

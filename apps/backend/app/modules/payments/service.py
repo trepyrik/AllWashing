@@ -69,6 +69,13 @@ async def create_payment(
         reservation = await get_owned(db, payload.reservation_id, user.id, lock=True)
         if reservation is None:
             raise NotFoundError("reservation_not_found", "Reservation not found")
+        existing = await repository.get_by_idempotency(db, user_id=user.id, key=idempotency_key)
+        if existing:
+            if existing.request_hash != request_hash:
+                raise ConflictError(
+                    "idempotency_key_reused", "Idempotency-Key was used with another payload"
+                )
+            return to_response(existing)
         if reservation.status != ReservationStatus.ACTIVE:
             raise ConflictError("reservation_not_active", "Reservation is not active")
         if is_expired(reservation, now=now):

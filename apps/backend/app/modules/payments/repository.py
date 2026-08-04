@@ -13,9 +13,14 @@ async def get_by_idempotency(
     db: AsyncSession, *, user_id: UUID, key: str
 ) -> PaymentTransaction | None:
     return await db.scalar(
-        select(PaymentTransaction).where(
+        select(PaymentTransaction)
+        .where(
             PaymentTransaction.user_id == user_id,
             PaymentTransaction.idempotency_key == key,
+        )
+        .options(
+            selectinload(PaymentTransaction.station).selectinload(WashStation.car_wash),
+            selectinload(PaymentTransaction.car_wash),
         )
     )
 

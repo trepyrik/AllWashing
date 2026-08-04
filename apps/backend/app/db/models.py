@@ -1,0 +1,39 @@
+"""Alembic model registry loaded only after the declarative base exists."""
+
+from app.modules.audit.models import AuditLog
+from app.modules.car_washes.models import (
+    CarWash,
+    Company,
+    CompanyUser,
+    StationQrCode,
+    TariffPlan,
+    TariffRate,
+    TariffVersion,
+    WashProgram,
+    WashStation,
+)
+from app.modules.equipment.models import EquipmentCommand
+from app.modules.payments.models import PaymentEvent, PaymentTransaction, Refund
+from app.modules.reservations.models import StationReservation
+from app.modules.users.models import User
+from app.modules.wash_sessions.models import WashSession
+
+__all__ = [
+    "AuditLog",
+    "CarWash",
+    "Company",
+    "CompanyUser",
+    "EquipmentCommand",
+    "PaymentEvent",
+    "PaymentTransaction",
+    "Refund",
+    "StationQrCode",
+    "StationReservation",
+    "TariffPlan",
+    "TariffRate",
+    "TariffVersion",
+    "User",
+    "WashProgram",
+    "WashSession",
+    "WashStation",
+]

@@ -32,7 +32,11 @@ def _otp_hash(phone: str, code: str) -> str:
 async def request_code(redis: Redis, raw_phone: str) -> None:
     settings = get_settings()
     phone = normalize_phone(raw_phone)
-    code = settings.auth_dev_code if not settings.is_production and settings.auth_dev_code else f"{secrets.randbelow(1_000_000):06d}"
+    code = (
+        settings.auth_dev_code
+        if not settings.is_production and settings.auth_dev_code
+        else f"{secrets.randbelow(1_000_000):06d}"
+    )
     await redis.setex(f"otp:{phone}", OTP_TTL_SECONDS, _otp_hash(phone, code))
     # Production adapter must send the code via an approved SMS provider.
     if not settings.is_production:
@@ -43,7 +47,9 @@ async def verify_code(db: AsyncSession, redis: Redis, raw_phone: str, code: str)
     phone = normalize_phone(raw_phone)
     expected_hash = await redis.get(f"otp:{phone}")
     if expected_hash is None or not secrets.compare_digest(expected_hash, _otp_hash(phone, code)):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired code")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired code"
+        )
     await redis.delete(f"otp:{phone}")
     user = await get_or_create_user(db, phone)
     return TokenPair(

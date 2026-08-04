@@ -1,5 +1,5 @@
-import enum
 from datetime import UTC, datetime
+from enum import StrEnum
 from uuid import UUID, uuid4
 
 from sqlalchemy import Boolean, DateTime, Enum, Integer, String
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 
-class UserRole(str, enum.Enum):
+class UserRole(StrEnum):
     CLIENT = "CLIENT"
     OWNER = "OWNER"
     MANAGER = "MANAGER"
@@ -23,7 +23,9 @@ class User(Base):
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     phone: Mapped[str] = mapped_column(String(20), unique=True, index=True)
-    role: Mapped[UserRole] = mapped_column(Enum(UserRole, name="user_role"), default=UserRole.CLIENT)
+    role: Mapped[UserRole] = mapped_column(
+        Enum(UserRole, name="user_role"), default=UserRole.CLIENT
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     bonus_balance_minor: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(

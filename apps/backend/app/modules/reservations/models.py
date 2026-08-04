@@ -1,5 +1,5 @@
-import enum
 from datetime import UTC, datetime
+from enum import StrEnum
 from uuid import UUID, uuid4
 
 from sqlalchemy import DateTime, Enum, ForeignKey, Index
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 
-class ReservationStatus(str, enum.Enum):
+class ReservationStatus(StrEnum):
     ACTIVE = "ACTIVE"
     CONSUMED = "CONSUMED"
     EXPIRED = "EXPIRED"
@@ -43,7 +43,9 @@ class StationReservation(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC)
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
     )
     station = relationship("WashStation")
     tariff_version = relationship("TariffVersion")

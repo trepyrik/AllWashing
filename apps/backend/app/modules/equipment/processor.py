@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.integrations.equipment.base import EquipmentProvider
 from app.integrations.payment_provider.base import PaymentProvider
 from app.modules.audit.service import add_audit
+from app.modules.car_washes.models import StationStatus, WashStation
 from app.modules.equipment.models import EquipmentCommand, EquipmentCommandStatus
 from app.modules.payments.models import PaymentStatus, PaymentTransaction
 from app.modules.payments.state_machine import PaymentStateMachine
@@ -101,6 +102,9 @@ async def process_next_command(
             command.executed_at = now
             session.status = WashSessionStatus.STARTED
             session.started_at = now
+            station = await db.get(WashStation, command.station_id)
+            if station is not None:
+                station.status = StationStatus.BUSY
             PaymentStateMachine.transition(
                 payment,
                 expected_status=PaymentStatus.EQUIPMENT_START_PENDING,
@@ -147,7 +151,10 @@ async def process_next_command(
                 entity_id=command.id,
                 data={"already_executed": result.already_executed},
             )
-        elif result.retryable and command.attempt_count < get_settings().equipment_command_max_attempts:
+        elif (
+            result.retryable
+            and command.attempt_count < get_settings().equipment_command_max_attempts
+        ):
             command.status = EquipmentCommandStatus.PENDING
             command.available_at = now + timedelta(seconds=1)
             command.last_error = result.code

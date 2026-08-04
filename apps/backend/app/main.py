@@ -1,25 +1,25 @@
-from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.core.database import engine
-from app.core.redis_client import get_redis
 from app.core.errors import DomainError
+from app.core.redis_client import get_redis
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
 from app.modules.health.router import router as health_router
 from app.modules.owner.router import router as owner_router
-from app.modules.payments.router import router as payments_router
 from app.modules.payments.dev_router import router as payment_dev_router
+from app.modules.payments.router import router as payments_router
 from app.modules.payments.webhook_router import router as payment_webhook_router
 from app.modules.reservations.router import router as reservations_router
-from app.modules.wash_sessions.router import router as wash_sessions_router
 from app.modules.users.router import router as users_router
+from app.modules.wash_sessions.router import router as wash_sessions_router
 
 logger = structlog.get_logger()
 settings = get_settings()
@@ -54,6 +54,7 @@ async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
         status_code=exc.status_code,
         content={"error": {"code": exc.code, "message": exc.message}},
     )
+
 
 app.include_router(health_router)
 app.include_router(auth_router, prefix="/api/v1")

@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.errors import ForbiddenError
 from app.modules.audit.service import add_audit
-from app.modules.car_washes.models import CompanyUser, WashStation
+from app.modules.car_washes.models import CompanyUser
 from app.modules.equipment.models import (
     EquipmentCommand,
     EquipmentCommandStatus,

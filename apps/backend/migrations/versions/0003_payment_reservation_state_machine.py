@@ -3,10 +3,11 @@
 Revision ID: 0003
 Revises: 0002
 """
+
 from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0003"
@@ -17,15 +18,33 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     reservation_status = postgresql.ENUM(
-        "ACTIVE", "CONSUMED", "EXPIRED", "CANCELLED",
-        name="reservation_status", create_type=False,
+        "ACTIVE",
+        "CONSUMED",
+        "EXPIRED",
+        "CANCELLED",
+        name="reservation_status",
+        create_type=False,
     )
     reservation_status.create(op.get_bind(), checkfirst=True)
     payment_status = postgresql.ENUM(
-        "CREATED", "CHECKOUT_PENDING", "CUSTOMER_ACTION_REQUIRED", "AUTHORIZATION_PENDING",
-        "AUTHORIZED", "EQUIPMENT_START_PENDING", "EQUIPMENT_STARTED", "CAPTURE_PENDING",
-        "PAID", "CANCEL_PENDING", "CANCELLED", "REFUND_PENDING", "PARTIALLY_REFUNDED",
-        "REFUNDED", "FAILED", "MANUAL_REVIEW", name="payment_status", create_type=False,
+        "CREATED",
+        "CHECKOUT_PENDING",
+        "CUSTOMER_ACTION_REQUIRED",
+        "AUTHORIZATION_PENDING",
+        "AUTHORIZED",
+        "EQUIPMENT_START_PENDING",
+        "EQUIPMENT_STARTED",
+        "CAPTURE_PENDING",
+        "PAID",
+        "CANCEL_PENDING",
+        "CANCELLED",
+        "REFUND_PENDING",
+        "PARTIALLY_REFUNDED",
+        "REFUNDED",
+        "FAILED",
+        "MANUAL_REVIEW",
+        name="payment_status",
+        create_type=False,
     )
     refund_status = postgresql.ENUM(
         "PENDING", "SUCCEEDED", "FAILED", name="refund_status", create_type=False
@@ -33,27 +52,51 @@ def upgrade() -> None:
     payment_status.create(op.get_bind(), checkfirst=True)
     refund_status.create(op.get_bind(), checkfirst=True)
     event_status = postgresql.ENUM(
-        "RECEIVED", "PROCESSED", "REJECTED",
-        name="payment_event_processing_status", create_type=False,
+        "RECEIVED",
+        "PROCESSED",
+        "REJECTED",
+        name="payment_event_processing_status",
+        create_type=False,
     )
     event_status.create(op.get_bind(), checkfirst=True)
     session_status = postgresql.ENUM(
-        "CREATED", "START_PENDING", "STARTED", "ACTIVE", "PAUSED", "STOPPING",
-        "COMPLETED", "START_FAILED", "CANCELLED", "RECONCILIATION_REQUIRED",
-        name="wash_session_status", create_type=False,
+        "CREATED",
+        "START_PENDING",
+        "STARTED",
+        "ACTIVE",
+        "PAUSED",
+        "STOPPING",
+        "COMPLETED",
+        "START_FAILED",
+        "CANCELLED",
+        "RECONCILIATION_REQUIRED",
+        name="wash_session_status",
+        create_type=False,
     )
     command_status = postgresql.ENUM(
-        "PENDING", "DISPATCHED", "ACKNOWLEDGED", "EXECUTED", "FAILED", "EXPIRED",
-        "CANCELLED", name="equipment_command_status", create_type=False,
+        "PENDING",
+        "DISPATCHED",
+        "ACKNOWLEDGED",
+        "EXECUTED",
+        "FAILED",
+        "EXPIRED",
+        "CANCELLED",
+        name="equipment_command_status",
+        create_type=False,
     )
     command_type = postgresql.ENUM(
-        "START_SESSION", "ADD_CREDIT", "STOP_SESSION",
-        name="equipment_command_type", create_type=False,
+        "START_SESSION",
+        "ADD_CREDIT",
+        "STOP_SESSION",
+        name="equipment_command_type",
+        create_type=False,
     )
     session_status.create(op.get_bind(), checkfirst=True)
     command_status.create(op.get_bind(), checkfirst=True)
     command_type.create(op.get_bind(), checkfirst=True)
-    op.add_column("users", sa.Column("bonus_balance_minor", sa.Integer(), nullable=False, server_default="0"))
+    op.add_column(
+        "users", sa.Column("bonus_balance_minor", sa.Integer(), nullable=False, server_default="0")
+    )
     op.create_check_constraint("ck_users_bonus_nonnegative", "users", "bonus_balance_minor >= 0")
     op.create_table(
         "station_reservations",
@@ -74,11 +117,18 @@ def upgrade() -> None:
     op.create_index("ix_station_reservations_station_id", "station_reservations", ["station_id"])
     op.create_index("ix_station_reservations_user_id", "station_reservations", ["user_id"])
     op.create_index("ix_station_reservations_expires_at", "station_reservations", ["expires_at"])
-    op.create_index("ix_station_reservations_station_status", "station_reservations", ["station_id", "status"])
-    op.create_index("ix_station_reservations_user_status", "station_reservations", ["user_id", "status"])
     op.create_index(
-        "uq_station_one_active_reservation", "station_reservations", ["station_id"],
-        unique=True, postgresql_where=sa.text("status = 'ACTIVE'"),
+        "ix_station_reservations_station_status", "station_reservations", ["station_id", "status"]
+    )
+    op.create_index(
+        "ix_station_reservations_user_status", "station_reservations", ["user_id", "status"]
+    )
+    op.create_index(
+        "uq_station_one_active_reservation",
+        "station_reservations",
+        ["station_id"],
+        unique=True,
+        postgresql_where=sa.text("status = 'ACTIVE'"),
     )
     op.create_table(
         "audit_logs",
@@ -135,11 +185,19 @@ def upgrade() -> None:
         sa.CheckConstraint("amount_minor >= 0", name="ck_payment_amount_nonnegative"),
         sa.CheckConstraint("bonus_amount_minor >= 0", name="ck_payment_bonus_nonnegative"),
         sa.CheckConstraint("card_amount_minor >= 0", name="ck_payment_card_nonnegative"),
-        sa.CheckConstraint("amount_minor = bonus_amount_minor + card_amount_minor", name="ck_payment_amount_components"),
+        sa.CheckConstraint(
+            "amount_minor = bonus_amount_minor + card_amount_minor",
+            name="ck_payment_amount_components",
+        ),
     )
     for column in ("user_id", "company_id", "car_wash_id", "station_id", "status"):
         op.create_index(f"ix_payment_transactions_{column}", "payment_transactions", [column])
-    op.create_index("ix_payment_transactions_provider_payment_id", "payment_transactions", ["provider_payment_id"], unique=True)
+    op.create_index(
+        "ix_payment_transactions_provider_payment_id",
+        "payment_transactions",
+        ["provider_payment_id"],
+        unique=True,
+    )
     op.create_table(
         "refunds",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
@@ -170,10 +228,14 @@ def upgrade() -> None:
         sa.Column("received_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("processed_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["payment_id"], ["payment_transactions.id"]),
-        sa.UniqueConstraint("provider", "provider_event_id", name="uq_payment_event_provider_event"),
+        sa.UniqueConstraint(
+            "provider", "provider_event_id", name="uq_payment_event_provider_event"
+        ),
     )
     op.create_index("ix_payment_events_payment_id", "payment_events", ["payment_id"])
-    op.create_index("ix_payment_events_provider_payment_id", "payment_events", ["provider_payment_id"])
+    op.create_index(
+        "ix_payment_events_provider_payment_id", "payment_events", ["provider_payment_id"]
+    )
     op.create_index("ix_payment_events_processing_status", "payment_events", ["processing_status"])
     op.create_table(
         "wash_sessions",
@@ -202,7 +264,11 @@ def upgrade() -> None:
         sa.CheckConstraint("top_up_credit_minor >= 0", name="ck_session_topup_nonnegative"),
         sa.CheckConstraint("consumed_amount_minor >= 0", name="ck_session_consumed_nonnegative"),
         sa.CheckConstraint("remaining_credit_minor >= 0", name="ck_session_remaining_nonnegative"),
-        sa.CheckConstraint("initial_credit_minor + top_up_credit_minor - consumed_amount_minor = remaining_credit_minor", name="ck_session_credit_invariant"),
+        sa.CheckConstraint(
+            "initial_credit_minor + top_up_credit_minor - consumed_amount_minor "
+            "= remaining_credit_minor",
+            name="ck_session_credit_invariant",
+        ),
     )
     op.create_index("ix_wash_sessions_user_id", "wash_sessions", ["user_id"])
     op.create_index("ix_wash_sessions_station_id", "wash_sessions", ["station_id"])
@@ -229,9 +295,16 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["wash_session_id"], ["wash_sessions.id"]),
         sa.ForeignKeyConstraint(["station_id"], ["wash_stations.id"]),
     )
-    op.create_index("ix_equipment_commands_wash_session_id", "equipment_commands", ["wash_session_id"])
+    op.create_index(
+        "ix_equipment_commands_wash_session_id", "equipment_commands", ["wash_session_id"]
+    )
     op.create_index("ix_equipment_commands_station_id", "equipment_commands", ["station_id"])
-    op.create_index("ix_equipment_commands_idempotency_key", "equipment_commands", ["idempotency_key"], unique=True)
+    op.create_index(
+        "ix_equipment_commands_idempotency_key",
+        "equipment_commands",
+        ["idempotency_key"],
+        unique=True,
+    )
     op.create_index("ix_equipment_commands_status", "equipment_commands", ["status"])
     op.create_index("ix_equipment_commands_available_at", "equipment_commands", ["available_at"])
     op.create_index("ix_equipment_pending", "equipment_commands", ["status", "available_at"])

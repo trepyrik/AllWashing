@@ -52,32 +52,38 @@ async def _simulate(
 
 
 @router.post("/{payment_id}/authorize")
-async def authorize(payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str, str | bool]:
+async def authorize(
+    payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]
+) -> dict[str, str | bool]:
     return await _simulate(db, payment_id, "authorization.succeeded")
 
 
 @router.post("/{payment_id}/fail")
-async def fail(payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str, str | bool]:
+async def fail(
+    payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]
+) -> dict[str, str | bool]:
     return await _simulate(db, payment_id, "authorization.failed")
 
 
 @router.post("/{payment_id}/invalid-amount")
-async def invalid_amount(payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str, str | bool]:
+async def invalid_amount(
+    payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]
+) -> dict[str, str | bool]:
     return await _simulate(db, payment_id, "authorization.succeeded", amount_delta=1)
 
 
 @router.post("/{payment_id}/invalid-currency")
-async def invalid_currency(payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str, str | bool]:
+async def invalid_currency(
+    payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]
+) -> dict[str, str | bool]:
     return await _simulate(db, payment_id, "authorization.succeeded", currency="USD")
 
 
 @router.post("/{payment_id}/duplicate-webhook")
-async def duplicate(payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str, str | bool]:
+async def duplicate(
+    payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]
+) -> dict[str, str | bool]:
     duplicate_id = f"duplicate-{payment_id}"
-    first = await _simulate(
-        db, payment_id, "authorization.succeeded", event_id=duplicate_id
-    )
-    second = await _simulate(
-        db, payment_id, "authorization.succeeded", event_id=duplicate_id
-    )
+    first = await _simulate(db, payment_id, "authorization.succeeded", event_id=duplicate_id)
+    second = await _simulate(db, payment_id, "authorization.succeeded", event_id=duplicate_id)
     return {"status": str(first["status"]), "duplicate": bool(second["duplicate"])}

@@ -26,9 +26,7 @@ async def get_tariff_snapshot(db: AsyncSession, tariff_id: UUID) -> TariffVersio
     )
 
 
-async def expire_station_reservations(
-    db: AsyncSession, station_id: UUID, now: datetime
-) -> None:
+async def expire_station_reservations(db: AsyncSession, station_id: UUID, now: datetime) -> None:
     await db.execute(
         update(StationReservation)
         .where(
@@ -40,9 +38,7 @@ async def expire_station_reservations(
     )
 
 
-async def get_active_for_station(
-    db: AsyncSession, station_id: UUID
-) -> StationReservation | None:
+async def get_active_for_station(db: AsyncSession, station_id: UUID) -> StationReservation | None:
     return await db.scalar(
         select(StationReservation).where(
             StationReservation.station_id == station_id,

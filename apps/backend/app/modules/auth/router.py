@@ -18,7 +18,9 @@ from app.modules.auth.service import refresh_tokens, request_code, verify_code
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-@router.post("/request-code", response_model=RequestCodeResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/request-code", response_model=RequestCodeResponse, status_code=status.HTTP_202_ACCEPTED
+)
 async def request_otp(
     payload: RequestCodeRequest,
     redis: Annotated[Redis, Depends(get_redis)],

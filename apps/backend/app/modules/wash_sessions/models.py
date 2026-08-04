@@ -1,5 +1,5 @@
-import enum
 from datetime import UTC, datetime
+from enum import StrEnum
 from uuid import UUID, uuid4
 
 from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, UniqueConstraint
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 
-class WashSessionStatus(str, enum.Enum):
+class WashSessionStatus(StrEnum):
     CREATED = "CREATED"
     START_PENDING = "START_PENDING"
     STARTED = "STARTED"
@@ -31,7 +31,8 @@ class WashSession(Base):
         CheckConstraint("consumed_amount_minor >= 0", name="ck_session_consumed_nonnegative"),
         CheckConstraint("remaining_credit_minor >= 0", name="ck_session_remaining_nonnegative"),
         CheckConstraint(
-            "initial_credit_minor + top_up_credit_minor - consumed_amount_minor = remaining_credit_minor",
+            "initial_credit_minor + top_up_credit_minor - consumed_amount_minor "
+            "= remaining_credit_minor",
             name="ck_session_credit_invariant",
         ),
     )
@@ -41,10 +42,16 @@ class WashSession(Base):
         PGUUID(as_uuid=True), ForeignKey("payment_transactions.id"), unique=True
     )
     user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id"), index=True)
-    station_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True)
-    tariff_version_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("tariff_versions.id"))
+    station_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True
+    )
+    tariff_version_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tariff_versions.id")
+    )
     status: Mapped[WashSessionStatus] = mapped_column(
-        Enum(WashSessionStatus, name="wash_session_status"), default=WashSessionStatus.CREATED, index=True
+        Enum(WashSessionStatus, name="wash_session_status"),
+        default=WashSessionStatus.CREATED,
+        index=True,
     )
     initial_credit_minor: Mapped[int] = mapped_column(Integer)
     top_up_credit_minor: Mapped[int] = mapped_column(Integer, default=0)
@@ -55,18 +62,20 @@ class WashSession(Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC)
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
     )
     station = relationship("WashStation")
     payment = relationship("PaymentTransaction")
 
     def credit_is_consistent(self) -> bool:
         return (
-            self.initial_credit_minor
-            + self.top_up_credit_minor
-            - self.consumed_amount_minor
+            self.initial_credit_minor + self.top_up_credit_minor - self.consumed_amount_minor
             == self.remaining_credit_minor
         )
 

@@ -46,7 +46,9 @@ class FakePaymentProvider:
             get_settings().fake_payment_webhook_secret.encode(), raw_body, hashlib.sha256
         ).hexdigest()
         if not hmac.compare_digest(expected, signature):
-            raise DomainError("invalid_webhook_signature", "Invalid webhook signature", status_code=401)
+            raise DomainError(
+                "invalid_webhook_signature", "Invalid webhook signature", status_code=401
+            )
         try:
             payload: dict[str, Any] = json.loads(raw_body)
             return VerifiedWebhook(
@@ -59,7 +61,9 @@ class FakePaymentProvider:
                 payload=payload,
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise DomainError("invalid_webhook", "Malformed webhook payload", status_code=422) from exc
+            raise DomainError(
+                "invalid_webhook", "Malformed webhook payload", status_code=422
+            ) from exc
 
 
 def sign_fake_webhook(payload: dict[str, Any]) -> tuple[bytes, str]:

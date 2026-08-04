@@ -6,9 +6,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import SessionFactory
-from app.modules.car_washes.models import CarWash, StationQrCode, TariffRate, TariffVersion, WashStation
+from app.modules.car_washes.models import (
+    CarWash,
+    StationQrCode,
+    TariffRate,
+    TariffVersion,
+    WashStation,
+)
 from app.modules.car_washes.schemas import (
-    CarWashResponse, QrResolveResponse, StationResponse, TariffRateResponse, TariffVersionResponse,
+    CarWashResponse,
+    QrResolveResponse,
+    StationResponse,
+    TariffRateResponse,
+    TariffVersionResponse,
 )
 
 router = APIRouter(tags=["car-washes"])
@@ -23,9 +33,15 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
 
 
 @router.get("/car-washes/nearby", response_model=list[CarWashResponse])
-async def nearby(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180), radius: int = Query(default=10_000, ge=100, le=100_000)) -> list[CarWashResponse]:
+async def nearby(
+    lat: float = Query(ge=-90, le=90),
+    lon: float = Query(ge=-180, le=180),
+    radius: int = Query(default=10_000, ge=100, le=100_000),
+) -> list[CarWashResponse]:
     async with SessionFactory() as session:
-        washes = list((await session.scalars(select(CarWash).where(CarWash.is_active.is_(True)))).all())
+        washes = list(
+            (await session.scalars(select(CarWash).where(CarWash.is_active.is_(True)))).all()
+        )
     result = []
     for wash in washes:
         distance = haversine_meters(lat, lon, wash.latitude, wash.longitude)
@@ -70,7 +86,16 @@ async def resolve_qr(token: str) -> QrResolveResponse:
                     version=version.version,
                     status=version.status.value,
                     effective_from=version.effective_from,
-                    rates=[TariffRateResponse(program_id=r.program_id, program_code=r.program.code, program_name=r.program.name, price_minor_per_minute=r.price_minor_per_minute, billing_interval_ms=r.billing_interval_ms) for r in version.rates],
+                    rates=[
+                        TariffRateResponse(
+                            program_id=r.program_id,
+                            program_code=r.program.code,
+                            program_name=r.program.name,
+                            price_minor_per_minute=r.price_minor_per_minute,
+                            billing_interval_ms=r.billing_interval_ms,
+                        )
+                        for r in version.rates
+                    ],
                 )
         return QrResolveResponse(
             qr_version=qr.version,

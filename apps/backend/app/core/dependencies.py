@@ -18,7 +18,9 @@ async def get_current_user(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> User:
     if credentials is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required"
+        )
     user_id: UUID = decode_token(credentials.credentials, expected_type="access")
     user = await get_user_by_id(db, user_id)
     if user is None or not user.is_active:

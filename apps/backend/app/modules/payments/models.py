@@ -1,16 +1,25 @@
-import enum
 from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
-from typing import Any
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
 
-class PaymentStatus(str, enum.Enum):
+class PaymentStatus(StrEnum):
     CREATED = "CREATED"
     CHECKOUT_PENDING = "CHECKOUT_PENDING"
     CUSTOMER_ACTION_REQUIRED = "CUSTOMER_ACTION_REQUIRED"
@@ -45,13 +54,21 @@ class PaymentTransaction(Base):
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id"), index=True)
-    company_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("companies.id"), index=True)
-    car_wash_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("car_washes.id"), index=True)
-    station_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True)
+    company_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("companies.id"), index=True
+    )
+    car_wash_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("car_washes.id"), index=True
+    )
+    station_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True
+    )
     reservation_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("station_reservations.id"), unique=True
     )
-    tariff_version_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("tariff_versions.id"))
+    tariff_version_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tariff_versions.id")
+    )
     provider: Mapped[str] = mapped_column(String(32))
     provider_account_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     provider_payment_id: Mapped[str | None] = mapped_column(String(160), unique=True, index=True)
@@ -67,22 +84,28 @@ class PaymentTransaction(Base):
     payment_method: Mapped[str] = mapped_column(String(40))
     save_card: Mapped[bool] = mapped_column(default=False)
     checkout_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    checkout_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    checkout_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     failure_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     failure_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
     authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC)
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
     )
     station = relationship("WashStation")
     car_wash = relationship("CarWash")
 
 
-class RefundStatus(str, enum.Enum):
+class RefundStatus(StrEnum):
     PENDING = "PENDING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
@@ -93,19 +116,25 @@ class Refund(Base):
     __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_refund_amount_positive"),)
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    payment_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("payment_transactions.id"), index=True)
+    payment_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("payment_transactions.id"), index=True
+    )
     amount_minor: Mapped[int] = mapped_column(Integer)
     reason: Mapped[str] = mapped_column(String(255))
     status: Mapped[RefundStatus] = mapped_column(Enum(RefundStatus, name="refund_status"))
     provider_refund_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC)
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
     )
 
 
-class PaymentEventProcessingStatus(str, enum.Enum):
+class PaymentEventProcessingStatus(StrEnum):
     RECEIVED = "RECEIVED"
     PROCESSED = "PROCESSED"
     REJECTED = "REJECTED"
@@ -133,5 +162,7 @@ class PaymentEvent(Base):
         index=True,
     )
     processing_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

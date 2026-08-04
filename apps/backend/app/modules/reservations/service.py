@@ -7,7 +7,11 @@ from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError
 from app.modules.audit.service import add_audit
 from app.modules.car_washes.models import StationStatus, TariffVersionStatus
-from app.modules.car_washes.schemas import StationResponse, TariffRateResponse, TariffVersionResponse
+from app.modules.car_washes.schemas import (
+    StationResponse,
+    TariffRateResponse,
+    TariffVersionResponse,
+)
 from app.modules.reservations import repository
 from app.modules.reservations.models import ReservationStatus, StationReservation
 from app.modules.reservations.schemas import ReservationResponse

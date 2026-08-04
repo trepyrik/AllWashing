@@ -20,7 +20,9 @@ from app.modules.car_washes.models import (
 
 async def main() -> None:
     async with SessionFactory() as session:
-        existing = await session.scalar(select(CarWash).where(CarWash.name == "AllWashing Demo Minsk"))
+        existing = await session.scalar(
+            select(CarWash).where(CarWash.name == "AllWashing Demo Minsk")
+        )
         if existing is not None:
             print("Demo data already exists")
             return

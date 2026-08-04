@@ -128,6 +128,13 @@ async def process_webhook(
                         )
                         event.processing_status = PaymentEventProcessingStatus.REJECTED
                         event.processing_error = mismatch
+                        add_audit(
+                            db,
+                            event_type="webhook_rejected",
+                            entity_type="payment_event",
+                            entity_id=event.id,
+                            data={"reason": mismatch, "payment_id": str(payment.id)},
+                        )
                         logger.warning(
                             "payment_webhook_rejected",
                             payment_id=str(payment.id),
@@ -145,6 +152,16 @@ async def process_webhook(
                         )
                         event.processing_status = PaymentEventProcessingStatus.REJECTED
                         event.processing_error = "provider_state_conflict"
+                        add_audit(
+                            db,
+                            event_type="webhook_rejected",
+                            entity_type="payment_event",
+                            entity_id=event.id,
+                            data={
+                                "reason": "provider_state_conflict",
+                                "payment_id": str(payment.id),
+                            },
+                        )
                     elif verified.event_type == "authorization.succeeded":
                         PaymentStateMachine.transition(
                             payment,
@@ -171,6 +188,13 @@ async def process_webhook(
                     else:
                         event.processing_status = PaymentEventProcessingStatus.REJECTED
                         event.processing_error = "unsupported_webhook_event"
+                        add_audit(
+                            db,
+                            event_type="webhook_rejected",
+                            entity_type="payment_event",
+                            entity_id=event.id,
+                            data={"reason": "unsupported_webhook_event"},
+                        )
                     event.processed_at = datetime.now(UTC)
     except IntegrityError:
         await db.rollback()
