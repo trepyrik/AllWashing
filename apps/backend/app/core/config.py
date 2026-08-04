@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     auth_dev_code: str | None = None
     access_token_minutes: int = 15
     refresh_token_days: int = 30
+    station_reservation_ttl_seconds: int = Field(default=120, ge=10, le=3600)
 
     @property
     def cors_origin_list(self) -> list[str]:

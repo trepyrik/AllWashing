@@ -2,16 +2,19 @@ from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import get_settings
 from app.core.database import engine
 from app.core.redis_client import get_redis
+from app.core.errors import DomainError
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
 from app.modules.health.router import router as health_router
 from app.modules.owner.router import router as owner_router
+from app.modules.reservations.router import router as reservations_router
 from app.modules.users.router import router as users_router
 
 logger = structlog.get_logger()
@@ -40,8 +43,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.exception_handler(DomainError)
+async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": {"code": exc.code, "message": exc.message}},
+    )
+
 app.include_router(health_router)
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
 app.include_router(car_washes_router, prefix="/api/v1")
 app.include_router(owner_router, prefix="/api/v1")
+app.include_router(reservations_router, prefix="/api/v1")
