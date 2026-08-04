@@ -37,6 +37,22 @@ def upgrade() -> None:
         name="payment_event_processing_status", create_type=False,
     )
     event_status.create(op.get_bind(), checkfirst=True)
+    session_status = postgresql.ENUM(
+        "CREATED", "START_PENDING", "STARTED", "ACTIVE", "PAUSED", "STOPPING",
+        "COMPLETED", "START_FAILED", "CANCELLED", "RECONCILIATION_REQUIRED",
+        name="wash_session_status", create_type=False,
+    )
+    command_status = postgresql.ENUM(
+        "PENDING", "DISPATCHED", "ACKNOWLEDGED", "EXECUTED", "FAILED", "EXPIRED",
+        "CANCELLED", name="equipment_command_status", create_type=False,
+    )
+    command_type = postgresql.ENUM(
+        "START_SESSION", "ADD_CREDIT", "STOP_SESSION",
+        name="equipment_command_type", create_type=False,
+    )
+    session_status.create(op.get_bind(), checkfirst=True)
+    command_status.create(op.get_bind(), checkfirst=True)
+    command_type.create(op.get_bind(), checkfirst=True)
     op.add_column("users", sa.Column("bonus_balance_minor", sa.Integer(), nullable=False, server_default="0"))
     op.create_check_constraint("ck_users_bonus_nonnegative", "users", "bonus_balance_minor >= 0")
     op.create_table(
@@ -159,9 +175,71 @@ def upgrade() -> None:
     op.create_index("ix_payment_events_payment_id", "payment_events", ["payment_id"])
     op.create_index("ix_payment_events_provider_payment_id", "payment_events", ["provider_payment_id"])
     op.create_index("ix_payment_events_processing_status", "payment_events", ["processing_status"])
+    op.create_table(
+        "wash_sessions",
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("payment_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("user_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("station_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("tariff_version_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("status", session_status, nullable=False),
+        sa.Column("initial_credit_minor", sa.Integer(), nullable=False),
+        sa.Column("top_up_credit_minor", sa.Integer(), nullable=False),
+        sa.Column("consumed_amount_minor", sa.Integer(), nullable=False),
+        sa.Column("remaining_credit_minor", sa.Integer(), nullable=False),
+        sa.Column("active_program_id", postgresql.UUID(as_uuid=True), nullable=True),
+        sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["payment_id"], ["payment_transactions.id"]),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
+        sa.ForeignKeyConstraint(["station_id"], ["wash_stations.id"]),
+        sa.ForeignKeyConstraint(["tariff_version_id"], ["tariff_versions.id"]),
+        sa.ForeignKeyConstraint(["active_program_id"], ["wash_programs.id"]),
+        sa.UniqueConstraint("payment_id", name="uq_wash_session_payment"),
+        sa.CheckConstraint("initial_credit_minor >= 0", name="ck_session_initial_nonnegative"),
+        sa.CheckConstraint("top_up_credit_minor >= 0", name="ck_session_topup_nonnegative"),
+        sa.CheckConstraint("consumed_amount_minor >= 0", name="ck_session_consumed_nonnegative"),
+        sa.CheckConstraint("remaining_credit_minor >= 0", name="ck_session_remaining_nonnegative"),
+        sa.CheckConstraint("initial_credit_minor + top_up_credit_minor - consumed_amount_minor = remaining_credit_minor", name="ck_session_credit_invariant"),
+    )
+    op.create_index("ix_wash_sessions_user_id", "wash_sessions", ["user_id"])
+    op.create_index("ix_wash_sessions_station_id", "wash_sessions", ["station_id"])
+    op.create_index("ix_wash_sessions_status", "wash_sessions", ["status"])
+    op.create_index("ix_wash_sessions_station_status", "wash_sessions", ["station_id", "status"])
+    op.create_table(
+        "equipment_commands",
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("wash_session_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("station_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("gateway_id", sa.String(120), nullable=True),
+        sa.Column("command_type", command_type, nullable=False),
+        sa.Column("payload", postgresql.JSONB(), nullable=False),
+        sa.Column("idempotency_key", sa.String(160), nullable=False, unique=True),
+        sa.Column("status", command_status, nullable=False),
+        sa.Column("attempt_count", sa.Integer(), nullable=False),
+        sa.Column("last_error", sa.String(500), nullable=True),
+        sa.Column("available_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("acknowledged_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("executed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["wash_session_id"], ["wash_sessions.id"]),
+        sa.ForeignKeyConstraint(["station_id"], ["wash_stations.id"]),
+    )
+    op.create_index("ix_equipment_commands_wash_session_id", "equipment_commands", ["wash_session_id"])
+    op.create_index("ix_equipment_commands_station_id", "equipment_commands", ["station_id"])
+    op.create_index("ix_equipment_commands_idempotency_key", "equipment_commands", ["idempotency_key"], unique=True)
+    op.create_index("ix_equipment_commands_status", "equipment_commands", ["status"])
+    op.create_index("ix_equipment_commands_available_at", "equipment_commands", ["available_at"])
+    op.create_index("ix_equipment_pending", "equipment_commands", ["status", "available_at"])
 
 
 def downgrade() -> None:
+    op.drop_table("equipment_commands")
+    op.drop_table("wash_sessions")
     op.drop_table("payment_events")
     op.drop_table("refunds")
     op.drop_table("payment_transactions")
@@ -171,5 +249,8 @@ def downgrade() -> None:
     op.drop_column("users", "bonus_balance_minor")
     postgresql.ENUM(name="refund_status").drop(op.get_bind(), checkfirst=True)
     postgresql.ENUM(name="payment_event_processing_status").drop(op.get_bind(), checkfirst=True)
+    postgresql.ENUM(name="equipment_command_type").drop(op.get_bind(), checkfirst=True)
+    postgresql.ENUM(name="equipment_command_status").drop(op.get_bind(), checkfirst=True)
+    postgresql.ENUM(name="wash_session_status").drop(op.get_bind(), checkfirst=True)
     postgresql.ENUM(name="payment_status").drop(op.get_bind(), checkfirst=True)
     postgresql.ENUM(name="reservation_status").drop(op.get_bind(), checkfirst=True)

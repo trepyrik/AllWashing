@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     allow_fake_payment_provider: bool = True
     payment_checkout_ttl_seconds: int = Field(default=600, ge=30, le=86_400)
     fake_payment_webhook_secret: str = "development-only-fake-webhook-secret"
+    equipment_provider: str = "fake"
+    equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
+    equipment_command_max_attempts: int = Field(default=3, ge=1, le=20)
 
     @model_validator(mode="after")
     def reject_fake_provider_in_production(self) -> "Settings":

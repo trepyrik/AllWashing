@@ -152,6 +152,11 @@ async def process_webhook(
                             new_status=PaymentStatus.AUTHORIZED,
                             db=db,
                         )
+                        from app.modules.wash_sessions.service import (
+                            create_initial_session_and_command,
+                        )
+
+                        await create_initial_session_and_command(db, payment)
                         event.processing_status = PaymentEventProcessingStatus.PROCESSED
                     elif verified.event_type == "authorization.failed":
                         PaymentStateMachine.transition(
