@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -10,19 +11,25 @@ from app.modules.reservations.models import ReservationStatus, StationReservatio
 
 
 async def lock_station(db: AsyncSession, station_id: UUID) -> WashStation | None:
-    return await db.scalar(
-        select(WashStation)
-        .where(WashStation.id == station_id)
-        .options(selectinload(WashStation.car_wash))
-        .with_for_update()
+    return cast(
+        WashStation | None,
+        await db.scalar(
+            select(WashStation)
+            .where(WashStation.id == station_id)
+            .options(selectinload(WashStation.car_wash))
+            .with_for_update()
+        ),
     )
 
 
 async def get_tariff_snapshot(db: AsyncSession, tariff_id: UUID) -> TariffVersion | None:
-    return await db.scalar(
-        select(TariffVersion)
-        .where(TariffVersion.id == tariff_id)
-        .options(selectinload(TariffVersion.rates).selectinload(TariffRate.program))
+    return cast(
+        TariffVersion | None,
+        await db.scalar(
+            select(TariffVersion)
+            .where(TariffVersion.id == tariff_id)
+            .options(selectinload(TariffVersion.rates).selectinload(TariffRate.program))
+        ),
     )
 
 
@@ -39,11 +46,14 @@ async def expire_station_reservations(db: AsyncSession, station_id: UUID, now: d
 
 
 async def get_active_for_station(db: AsyncSession, station_id: UUID) -> StationReservation | None:
-    return await db.scalar(
-        select(StationReservation).where(
-            StationReservation.station_id == station_id,
-            StationReservation.status == ReservationStatus.ACTIVE,
-        )
+    return cast(
+        StationReservation | None,
+        await db.scalar(
+            select(StationReservation).where(
+                StationReservation.station_id == station_id,
+                StationReservation.status == ReservationStatus.ACTIVE,
+            )
+        ),
     )
 
 
@@ -65,4 +75,4 @@ async def get_owned(
     )
     if lock:
         query = query.with_for_update()
-    return await db.scalar(query)
+    return cast(StationReservation | None, await db.scalar(query))

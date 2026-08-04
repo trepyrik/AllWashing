@@ -1,6 +1,9 @@
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 from uuid import UUID
 
+from sqlalchemy import update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -134,8 +137,6 @@ async def get_reservation(
 
 
 async def cleanup_expired(db: AsyncSession) -> int:
-    from sqlalchemy import update
-
     result = await db.execute(
         update(StationReservation)
         .where(
@@ -145,4 +146,4 @@ async def cleanup_expired(db: AsyncSession) -> int:
         .values(status=ReservationStatus.EXPIRED, updated_at=utc_now())
     )
     await db.commit()
-    return result.rowcount or 0
+    return cast(CursorResult[Any], result).rowcount or 0

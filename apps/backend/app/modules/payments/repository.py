@@ -1,3 +1,4 @@
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import exists, select
@@ -12,16 +13,19 @@ from app.modules.users.models import User, UserRole
 async def get_by_idempotency(
     db: AsyncSession, *, user_id: UUID, key: str
 ) -> PaymentTransaction | None:
-    return await db.scalar(
-        select(PaymentTransaction)
-        .where(
-            PaymentTransaction.user_id == user_id,
-            PaymentTransaction.idempotency_key == key,
-        )
-        .options(
-            selectinload(PaymentTransaction.station).selectinload(WashStation.car_wash),
-            selectinload(PaymentTransaction.car_wash),
-        )
+    return cast(
+        PaymentTransaction | None,
+        await db.scalar(
+            select(PaymentTransaction)
+            .where(
+                PaymentTransaction.user_id == user_id,
+                PaymentTransaction.idempotency_key == key,
+            )
+            .options(
+                selectinload(PaymentTransaction.station).selectinload(WashStation.car_wash),
+                selectinload(PaymentTransaction.car_wash),
+            )
+        ),
     )
 
 
@@ -48,4 +52,4 @@ async def get_visible(
             query = query.where(PaymentTransaction.user_id == user.id)
     if lock:
         query = query.with_for_update()
-    return await db.scalar(query)
+    return cast(PaymentTransaction | None, await db.scalar(query))

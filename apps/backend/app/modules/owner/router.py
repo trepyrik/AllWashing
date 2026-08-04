@@ -3,7 +3,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.authorization import require_roles
@@ -83,7 +83,7 @@ async def issue_qr(station_id: UUID, db: Db, _: OwnerUser) -> dict[str, str | in
     if station is None:
         raise HTTPException(status_code=404, detail="Station not found")
     await db.execute(
-        StationQrCode.__table__.update()
+        update(StationQrCode)
         .where(StationQrCode.station_id == station_id)
         .values(is_active=False, revoked_at=datetime.now(UTC))
     )
@@ -113,12 +113,16 @@ async def create_tariff(
         db.add(plan)
         await db.flush()
     next_version = (
-        await db.scalar(
-            select(func.coalesce(func.max(TariffVersion.version), 0)).where(
-                TariffVersion.tariff_plan_id == plan.id
+        int(
+            await db.scalar(
+                select(func.coalesce(func.max(TariffVersion.version), 0)).where(
+                    TariffVersion.tariff_plan_id == plan.id
+                )
             )
+            or 0
         )
-    ) + 1
+        + 1
+    )
     version = TariffVersion(
         tariff_plan_id=plan.id,
         version=next_version,
@@ -162,7 +166,7 @@ async def create_tariff(
             )
         )
     await db.execute(
-        WashStation.__table__.update()
+        update(WashStation)
         .where(WashStation.car_wash_id == car_wash_id)
         .values(active_tariff_version_id=version.id)
     )

@@ -1,3 +1,4 @@
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import select
@@ -7,11 +8,11 @@ from app.modules.users.models import User
 
 
 async def get_user_by_id(db: AsyncSession, user_id: UUID) -> User | None:
-    return await db.scalar(select(User).where(User.id == user_id))
+    return cast(User | None, await db.scalar(select(User).where(User.id == user_id)))
 
 
 async def get_user_by_phone(db: AsyncSession, phone: str) -> User | None:
-    return await db.scalar(select(User).where(User.phone == phone))
+    return cast(User | None, await db.scalar(select(User).where(User.phone == phone)))
 
 
 async def get_or_create_user(db: AsyncSession, phone: str) -> User:

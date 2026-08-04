@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import exists, select
+from sqlalchemy import Select, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -112,7 +112,7 @@ def to_response(session: WashSession) -> WashSessionResponse:
     )
 
 
-def _visible_query(user: User):
+def _visible_query(user: User) -> Select[tuple[WashSession]]:
     query = select(WashSession).options(selectinload(WashSession.station))
     if user.role not in {UserRole.PLATFORM_ADMIN, UserRole.SUPER_ADMIN}:
         if user.role in {UserRole.OWNER, UserRole.MANAGER, UserRole.SUPPORT}:

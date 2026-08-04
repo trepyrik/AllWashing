@@ -13,3 +13,16 @@ dev = ["pytest>=9,<10", "ruff>=0.12,<1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["gateway"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.ruff.lint.per-file-ignores]
+"gateway/main.py" = ["ASYNC110"]

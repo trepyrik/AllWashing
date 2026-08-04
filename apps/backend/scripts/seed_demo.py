@@ -61,18 +61,27 @@ async def main() -> None:
             session.add(program)
         await session.flush()
         prices = {"WATER": 180, "FOAM": 240, "WAX": 210, "OSMOSIS": 190}
-        version.rates = [
-            TariffRate(program_id=program.id, price_minor_per_minute=prices[program.code])
-            for program in programs
-        ]
+        session.add_all(
+            [
+                TariffRate(
+                    tariff_version_id=version.id,
+                    program_id=program.id,
+                    price_minor_per_minute=prices[program.code],
+                )
+                for program in programs
+            ]
+        )
         await session.flush()
         for station in stations:
             station.active_tariff_version_id = version.id
-            station.qr_codes = [StationQrCode()]
+            session.add(StationQrCode(station_id=station.id))
         await session.commit()
         print(f"Created demo car wash: {wash.id}")
         for station in stations:
-            print(f"Station {station.number} QR: {station.qr_codes[0].public_token}")
+            qr = await session.scalar(
+                select(StationQrCode).where(StationQrCode.station_id == station.id)
+            )
+            print(f"Station {station.number} QR: {qr.public_token if qr else 'not issued'}")
 
 
 if __name__ == "__main__":

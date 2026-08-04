@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import text
 
@@ -15,9 +17,10 @@ async def health() -> dict[str, str]:
 @router.get("/ready")
 async def ready() -> dict[str, str]:
     try:
-        async with SessionFactory() as session:
-            await session.execute(text("SELECT 1"))
-        await get_redis().ping()
+        async with asyncio.timeout(3):
+            async with SessionFactory() as session:
+                await session.execute(text("SELECT 1"))
+            await get_redis().ping()
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

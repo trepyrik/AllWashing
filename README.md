@@ -1,5 +1,29 @@
 # AllWashing / WashGo
 
+## Sprint 3 fake payment flow
+
+Sprint 3 adds PostgreSQL-backed station reservations, an explicit payment state machine,
+an idempotent webhook inbox, wash sessions, and a transactional equipment-command outbox.
+The fake payment and equipment providers are development/test adapters only; application
+configuration rejects the fake payment provider in production.
+
+```powershell
+docker compose up --build -d
+docker compose exec backend alembic upgrade head
+docker compose exec backend python -m scripts.seed_demo
+docker compose exec backend python -m scripts.demo_payment_flow
+docker compose exec backend python -m scripts.process_equipment_outbox
+docker compose exec backend pytest
+```
+
+The authenticated mobile flow starts with `GET /api/v1/qr/{token}`, then calls
+`POST /api/v1/stations/{station_id}/reservations` and `POST /api/v1/payments` with an
+`Idempotency-Key` header. In development, authorize through
+`POST /api/v1/dev/fake-payments/{payment_id}/authorize`.
+
+See [`docs/sprint-3-payment-flow.md`](docs/sprint-3-payment-flow.md) for architecture,
+failure paths, API examples, configuration, and limitations.
+
 Монорепозиторий MVP SaaS-платформы для автомоек самообслуживания и обычных автомоек.
 
 ## Что уже подготовлено

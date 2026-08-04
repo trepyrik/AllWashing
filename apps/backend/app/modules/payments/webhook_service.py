@@ -1,6 +1,6 @@
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import structlog
 from sqlalchemy import select
@@ -39,11 +39,14 @@ def _untrusted_metadata(raw_body: bytes) -> tuple[dict[str, Any], str, str, str]
 async def _existing_event(
     db: AsyncSession, provider: str, provider_event_id: str
 ) -> PaymentEvent | None:
-    return await db.scalar(
-        select(PaymentEvent).where(
-            PaymentEvent.provider == provider,
-            PaymentEvent.provider_event_id == provider_event_id,
-        )
+    return cast(
+        PaymentEvent | None,
+        await db.scalar(
+            select(PaymentEvent).where(
+                PaymentEvent.provider == provider,
+                PaymentEvent.provider_event_id == provider_event_id,
+            )
+        ),
     )
 
 
