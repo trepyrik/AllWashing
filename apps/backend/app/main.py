@@ -15,6 +15,8 @@ from app.modules.car_washes.router import router as car_washes_router
 from app.modules.health.router import router as health_router
 from app.modules.owner.router import router as owner_router
 from app.modules.payments.router import router as payments_router
+from app.modules.payments.dev_router import router as payment_dev_router
+from app.modules.payments.webhook_router import router as payment_webhook_router
 from app.modules.reservations.router import router as reservations_router
 from app.modules.users.router import router as users_router
 
@@ -57,5 +59,8 @@ app.include_router(auth_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
 app.include_router(car_washes_router, prefix="/api/v1")
 app.include_router(owner_router, prefix="/api/v1")
+app.include_router(payment_webhook_router, prefix="/api/v1")
+if not settings.is_production:
+    app.include_router(payment_dev_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(reservations_router, prefix="/api/v1")

@@ -32,6 +32,11 @@ def upgrade() -> None:
     )
     payment_status.create(op.get_bind(), checkfirst=True)
     refund_status.create(op.get_bind(), checkfirst=True)
+    event_status = postgresql.ENUM(
+        "RECEIVED", "PROCESSED", "REJECTED",
+        name="payment_event_processing_status", create_type=False,
+    )
+    event_status.create(op.get_bind(), checkfirst=True)
     op.add_column("users", sa.Column("bonus_balance_minor", sa.Integer(), nullable=False, server_default="0"))
     op.create_check_constraint("ck_users_bonus_nonnegative", "users", "bonus_balance_minor >= 0")
     op.create_table(
@@ -134,9 +139,30 @@ def upgrade() -> None:
         sa.CheckConstraint("amount_minor > 0", name="ck_refund_amount_positive"),
     )
     op.create_index("ix_refunds_payment_id", "refunds", ["payment_id"])
+    op.create_table(
+        "payment_events",
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("payment_id", postgresql.UUID(as_uuid=True), nullable=True),
+        sa.Column("provider", sa.String(32), nullable=False),
+        sa.Column("provider_event_id", sa.String(160), nullable=False),
+        sa.Column("provider_payment_id", sa.String(160), nullable=False),
+        sa.Column("event_type", sa.String(80), nullable=False),
+        sa.Column("signature_valid", sa.Boolean(), nullable=False),
+        sa.Column("raw_payload", postgresql.JSONB(), nullable=False),
+        sa.Column("processing_status", event_status, nullable=False),
+        sa.Column("processing_error", sa.String(500), nullable=True),
+        sa.Column("received_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("processed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.ForeignKeyConstraint(["payment_id"], ["payment_transactions.id"]),
+        sa.UniqueConstraint("provider", "provider_event_id", name="uq_payment_event_provider_event"),
+    )
+    op.create_index("ix_payment_events_payment_id", "payment_events", ["payment_id"])
+    op.create_index("ix_payment_events_provider_payment_id", "payment_events", ["provider_payment_id"])
+    op.create_index("ix_payment_events_processing_status", "payment_events", ["processing_status"])
 
 
 def downgrade() -> None:
+    op.drop_table("payment_events")
     op.drop_table("refunds")
     op.drop_table("payment_transactions")
     op.drop_table("audit_logs")
@@ -144,5 +170,6 @@ def downgrade() -> None:
     op.drop_constraint("ck_users_bonus_nonnegative", "users", type_="check")
     op.drop_column("users", "bonus_balance_minor")
     postgresql.ENUM(name="refund_status").drop(op.get_bind(), checkfirst=True)
+    postgresql.ENUM(name="payment_event_processing_status").drop(op.get_bind(), checkfirst=True)
     postgresql.ENUM(name="payment_status").drop(op.get_bind(), checkfirst=True)
     postgresql.ENUM(name="reservation_status").drop(op.get_bind(), checkfirst=True)

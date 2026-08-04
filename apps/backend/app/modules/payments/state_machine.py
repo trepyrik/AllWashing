@@ -47,6 +47,9 @@ MANUAL_REVIEW_FROM = {
     PaymentStatus.CAPTURE_PENDING,
     PaymentStatus.CANCEL_PENDING,
     PaymentStatus.PAID,
+    PaymentStatus.FAILED,
+    PaymentStatus.CANCELLED,
+    PaymentStatus.REFUNDED,
 }
 
 
