@@ -1,0 +1,102 @@
+from datetime import UTC, datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ConflictError
+from app.modules.audit.service import add_audit
+from app.modules.payments.models import PaymentStatus, PaymentTransaction
+
+ALLOWED_TRANSITIONS: dict[PaymentStatus, set[PaymentStatus]] = {
+    PaymentStatus.CREATED: {PaymentStatus.CHECKOUT_PENDING},
+    PaymentStatus.CHECKOUT_PENDING: {
+        PaymentStatus.CUSTOMER_ACTION_REQUIRED,
+        PaymentStatus.AUTHORIZATION_PENDING,
+        PaymentStatus.FAILED,
+    },
+    PaymentStatus.CUSTOMER_ACTION_REQUIRED: {
+        PaymentStatus.AUTHORIZATION_PENDING,
+        PaymentStatus.FAILED,
+    },
+    PaymentStatus.AUTHORIZATION_PENDING: {PaymentStatus.AUTHORIZED, PaymentStatus.FAILED},
+    PaymentStatus.AUTHORIZED: {
+        PaymentStatus.EQUIPMENT_START_PENDING,
+        PaymentStatus.CANCEL_PENDING,
+    },
+    PaymentStatus.EQUIPMENT_START_PENDING: {
+        PaymentStatus.EQUIPMENT_STARTED,
+        PaymentStatus.CANCEL_PENDING,
+    },
+    PaymentStatus.EQUIPMENT_STARTED: {PaymentStatus.CAPTURE_PENDING},
+    PaymentStatus.CAPTURE_PENDING: {PaymentStatus.PAID, PaymentStatus.MANUAL_REVIEW},
+    PaymentStatus.PAID: {PaymentStatus.REFUND_PENDING},
+    PaymentStatus.CANCEL_PENDING: {PaymentStatus.CANCELLED, PaymentStatus.MANUAL_REVIEW},
+    PaymentStatus.REFUND_PENDING: {
+        PaymentStatus.PARTIALLY_REFUNDED,
+        PaymentStatus.REFUNDED,
+        PaymentStatus.MANUAL_REVIEW,
+    },
+}
+
+MANUAL_REVIEW_FROM = {
+    PaymentStatus.CHECKOUT_PENDING,
+    PaymentStatus.CUSTOMER_ACTION_REQUIRED,
+    PaymentStatus.AUTHORIZATION_PENDING,
+    PaymentStatus.AUTHORIZED,
+    PaymentStatus.EQUIPMENT_START_PENDING,
+    PaymentStatus.EQUIPMENT_STARTED,
+    PaymentStatus.CAPTURE_PENDING,
+    PaymentStatus.CANCEL_PENDING,
+    PaymentStatus.PAID,
+}
+
+
+class PaymentStateMachine:
+    @staticmethod
+    def transition(
+        payment: PaymentTransaction,
+        *,
+        expected_status: PaymentStatus,
+        new_status: PaymentStatus,
+        db: AsyncSession | None = None,
+        failure_code: str | None = None,
+        failure_message: str | None = None,
+    ) -> None:
+        if payment.status != expected_status:
+            raise ConflictError(
+                "payment_state_conflict",
+                f"Expected payment status {expected_status.value}",
+            )
+        allowed = ALLOWED_TRANSITIONS.get(expected_status, set())
+        if new_status == PaymentStatus.MANUAL_REVIEW and expected_status in MANUAL_REVIEW_FROM:
+            allowed = allowed | {PaymentStatus.MANUAL_REVIEW}
+        if new_status not in allowed:
+            raise ConflictError(
+                "invalid_payment_transition",
+                f"Transition {expected_status.value} -> {new_status.value} is not allowed",
+            )
+        now = datetime.now(UTC)
+        payment.status = new_status
+        payment.updated_at = now
+        payment.failure_code = failure_code
+        payment.failure_message = failure_message
+        if new_status == PaymentStatus.AUTHORIZED:
+            payment.authorized_at = now
+        elif new_status == PaymentStatus.PAID:
+            payment.captured_at = now
+        elif new_status == PaymentStatus.CANCELLED:
+            payment.cancelled_at = now
+        elif new_status == PaymentStatus.FAILED:
+            payment.failed_at = now
+        if db is not None:
+            add_audit(
+                db,
+                event_type=(
+                    "payment_manual_review"
+                    if new_status == PaymentStatus.MANUAL_REVIEW
+                    else "payment_state_changed"
+                ),
+                entity_type="payment",
+                entity_id=payment.id,
+                actor_user_id=payment.user_id,
+                data={"from": expected_status.value, "to": new_status.value},
+            )

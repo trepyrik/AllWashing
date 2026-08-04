@@ -1,0 +1,150 @@
+import hashlib
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError
+from app.integrations.payment_provider.base import PaymentProvider
+from app.modules.audit.service import add_audit
+from app.modules.car_washes.models import StationStatus
+from app.modules.car_washes.schemas import CarWashResponse, StationResponse
+from app.modules.payments import repository
+from app.modules.payments.models import PaymentStatus, PaymentTransaction
+from app.modules.payments.schemas import PaymentCreate, PaymentResponse
+from app.modules.payments.state_machine import PaymentStateMachine
+from app.modules.reservations.models import ReservationStatus
+from app.modules.reservations.repository import get_owned
+from app.modules.reservations.service import ALLOWED_PAYMENT_AMOUNTS_MINOR, is_expired
+from app.modules.users.models import User
+
+
+def payload_hash(payload: PaymentCreate) -> str:
+    canonical = payload.model_dump_json(exclude_none=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def validate_allowed_amount(amount_minor: int) -> None:
+    if amount_minor not in ALLOWED_PAYMENT_AMOUNTS_MINOR:
+        raise ConflictError("payment_amount_not_allowed", "Payment amount is not allowed")
+
+
+def to_response(payment: PaymentTransaction) -> PaymentResponse:
+    manual_review = payment.status == PaymentStatus.MANUAL_REVIEW
+    return PaymentResponse(
+        payment_id=payment.id,
+        status=payment.status.value,
+        amount_minor=payment.amount_minor,
+        bonus_amount_minor=payment.bonus_amount_minor,
+        card_amount_minor=payment.card_amount_minor,
+        currency=payment.currency,
+        checkout_url=payment.checkout_url,
+        expires_at=payment.checkout_expires_at,
+        station=StationResponse.model_validate(payment.station) if payment.station else None,
+        car_wash=CarWashResponse.model_validate(payment.car_wash) if payment.car_wash else None,
+        failure_reason="Payment needs support review" if manual_review else payment.failure_message,
+        support_reference_id=payment.id if manual_review else None,
+    )
+
+
+async def create_payment(
+    db: AsyncSession,
+    *,
+    user: User,
+    payload: PaymentCreate,
+    idempotency_key: str,
+    provider: PaymentProvider,
+) -> PaymentResponse:
+    request_hash = payload_hash(payload)
+    now = datetime.now(UTC)
+    async with db.begin():
+        existing = await repository.get_by_idempotency(db, user_id=user.id, key=idempotency_key)
+        if existing:
+            if existing.request_hash != request_hash:
+                raise ConflictError(
+                    "idempotency_key_reused", "Idempotency-Key was used with another payload"
+                )
+            return to_response(existing)
+        reservation = await get_owned(db, payload.reservation_id, user.id, lock=True)
+        if reservation is None:
+            raise NotFoundError("reservation_not_found", "Reservation not found")
+        if reservation.status != ReservationStatus.ACTIVE:
+            raise ConflictError("reservation_not_active", "Reservation is not active")
+        if is_expired(reservation, now=now):
+            reservation.status = ReservationStatus.EXPIRED
+            raise ConflictError("reservation_expired", "Reservation has expired")
+        station = reservation.station
+        if station.status != StationStatus.AVAILABLE:
+            raise ConflictError("station_unavailable", "Station is not available")
+        if station.active_tariff_version_id != reservation.tariff_version_id:
+            raise ConflictError("tariff_changed", "Station tariff no longer matches reservation")
+        validate_allowed_amount(payload.amount_minor)
+        if payload.bonus_amount_minor > user.bonus_balance_minor:
+            raise ConflictError("insufficient_bonus_balance", "Insufficient bonus balance")
+        if payload.bonus_amount_minor > payload.amount_minor:
+            raise ConflictError("invalid_bonus_amount", "Bonus amount exceeds payment amount")
+        wash = station.car_wash
+        if wash.company_id is None:
+            raise ConflictError("company_unavailable", "Car wash company is unavailable")
+        payment = PaymentTransaction(
+            user_id=user.id,
+            company_id=wash.company_id,
+            car_wash_id=wash.id,
+            station_id=station.id,
+            reservation_id=reservation.id,
+            tariff_version_id=reservation.tariff_version_id,
+            provider=provider.name,
+            amount_minor=payload.amount_minor,
+            bonus_amount_minor=payload.bonus_amount_minor,
+            card_amount_minor=payload.amount_minor - payload.bonus_amount_minor,
+            currency="BYN",
+            idempotency_key=idempotency_key,
+            request_hash=request_hash,
+            payment_method=payload.payment_method,
+            save_card=payload.save_card,
+            checkout_expires_at=now
+            + timedelta(seconds=get_settings().payment_checkout_ttl_seconds),
+        )
+        payment.station = station
+        payment.car_wash = wash
+        db.add(payment)
+        await db.flush()
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus.CREATED,
+            new_status=PaymentStatus.CHECKOUT_PENDING,
+            db=db,
+        )
+        checkout = await provider.create_authorization(
+            payment_id=str(payment.id),
+            amount_minor=payment.card_amount_minor,
+            currency=payment.currency,
+        )
+        payment.provider_payment_id = checkout.provider_payment_id
+        payment.checkout_url = checkout.checkout_url
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus.CHECKOUT_PENDING,
+            new_status=PaymentStatus.AUTHORIZATION_PENDING,
+            db=db,
+        )
+        reservation.status = ReservationStatus.CONSUMED
+        reservation.consumed_at = now
+        user.bonus_balance_minor -= payload.bonus_amount_minor
+        add_audit(
+            db,
+            event_type="payment_created",
+            entity_type="payment",
+            entity_id=payment.id,
+            actor_user_id=user.id,
+            data={"reservation_id": str(reservation.id), "amount_minor": payment.amount_minor},
+        )
+    return to_response(payment)
+
+
+async def get_payment(db: AsyncSession, *, payment_id: UUID, user: User) -> PaymentResponse:
+    payment = await repository.get_visible(db, payment_id=payment_id, user=user)
+    if payment is None:
+        raise ForbiddenError("payment_unavailable", "Payment is unavailable")
+    return to_response(payment)

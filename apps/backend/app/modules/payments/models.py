@@ -1,0 +1,104 @@
+import enum
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+
+
+class PaymentStatus(str, enum.Enum):
+    CREATED = "CREATED"
+    CHECKOUT_PENDING = "CHECKOUT_PENDING"
+    CUSTOMER_ACTION_REQUIRED = "CUSTOMER_ACTION_REQUIRED"
+    AUTHORIZATION_PENDING = "AUTHORIZATION_PENDING"
+    AUTHORIZED = "AUTHORIZED"
+    EQUIPMENT_START_PENDING = "EQUIPMENT_START_PENDING"
+    EQUIPMENT_STARTED = "EQUIPMENT_STARTED"
+    CAPTURE_PENDING = "CAPTURE_PENDING"
+    PAID = "PAID"
+    CANCEL_PENDING = "CANCEL_PENDING"
+    CANCELLED = "CANCELLED"
+    REFUND_PENDING = "REFUND_PENDING"
+    PARTIALLY_REFUNDED = "PARTIALLY_REFUNDED"
+    REFUNDED = "REFUNDED"
+    FAILED = "FAILED"
+    MANUAL_REVIEW = "MANUAL_REVIEW"
+
+
+class PaymentTransaction(Base):
+    __tablename__ = "payment_transactions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_payment_user_idempotency"),
+        UniqueConstraint("reservation_id", name="uq_payment_reservation"),
+        CheckConstraint("amount_minor >= 0", name="ck_payment_amount_nonnegative"),
+        CheckConstraint("bonus_amount_minor >= 0", name="ck_payment_bonus_nonnegative"),
+        CheckConstraint("card_amount_minor >= 0", name="ck_payment_card_nonnegative"),
+        CheckConstraint(
+            "amount_minor = bonus_amount_minor + card_amount_minor",
+            name="ck_payment_amount_components",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id"), index=True)
+    company_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("companies.id"), index=True)
+    car_wash_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("car_washes.id"), index=True)
+    station_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True)
+    reservation_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("station_reservations.id"), unique=True
+    )
+    tariff_version_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("tariff_versions.id"))
+    provider: Mapped[str] = mapped_column(String(32))
+    provider_account_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    provider_payment_id: Mapped[str | None] = mapped_column(String(160), unique=True, index=True)
+    amount_minor: Mapped[int] = mapped_column(Integer)
+    bonus_amount_minor: Mapped[int] = mapped_column(Integer, default=0)
+    card_amount_minor: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3), default="BYN")
+    status: Mapped[PaymentStatus] = mapped_column(
+        Enum(PaymentStatus, name="payment_status"), default=PaymentStatus.CREATED, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    payment_method: Mapped[str] = mapped_column(String(40))
+    save_card: Mapped[bool] = mapped_column(default=False)
+    checkout_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    checkout_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failure_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    failure_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    authorized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC)
+    )
+    station = relationship("WashStation")
+    car_wash = relationship("CarWash")
+
+
+class RefundStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+
+
+class Refund(Base):
+    __tablename__ = "refunds"
+    __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_refund_amount_positive"),)
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    payment_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("payment_transactions.id"), index=True)
+    amount_minor: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(String(255))
+    status: Mapped[RefundStatus] = mapped_column(Enum(RefundStatus, name="refund_status"))
+    provider_refund_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC)
+    )

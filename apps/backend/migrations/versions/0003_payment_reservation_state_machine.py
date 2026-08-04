@@ -21,6 +21,19 @@ def upgrade() -> None:
         name="reservation_status", create_type=False,
     )
     reservation_status.create(op.get_bind(), checkfirst=True)
+    payment_status = postgresql.ENUM(
+        "CREATED", "CHECKOUT_PENDING", "CUSTOMER_ACTION_REQUIRED", "AUTHORIZATION_PENDING",
+        "AUTHORIZED", "EQUIPMENT_START_PENDING", "EQUIPMENT_STARTED", "CAPTURE_PENDING",
+        "PAID", "CANCEL_PENDING", "CANCELLED", "REFUND_PENDING", "PARTIALLY_REFUNDED",
+        "REFUNDED", "FAILED", "MANUAL_REVIEW", name="payment_status", create_type=False,
+    )
+    refund_status = postgresql.ENUM(
+        "PENDING", "SUCCEEDED", "FAILED", name="refund_status", create_type=False
+    )
+    payment_status.create(op.get_bind(), checkfirst=True)
+    refund_status.create(op.get_bind(), checkfirst=True)
+    op.add_column("users", sa.Column("bonus_balance_minor", sa.Integer(), nullable=False, server_default="0"))
+    op.create_check_constraint("ck_users_bonus_nonnegative", "users", "bonus_balance_minor >= 0")
     op.create_table(
         "station_reservations",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
@@ -59,9 +72,77 @@ def upgrade() -> None:
     op.create_index("ix_audit_logs_event_type", "audit_logs", ["event_type"])
     op.create_index("ix_audit_logs_entity_id", "audit_logs", ["entity_id"])
     op.create_index("ix_audit_logs_created_at", "audit_logs", ["created_at"])
+    op.create_table(
+        "payment_transactions",
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("user_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("company_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("car_wash_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("station_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("reservation_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("tariff_version_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("provider", sa.String(32), nullable=False),
+        sa.Column("provider_account_id", sa.String(120), nullable=True),
+        sa.Column("provider_payment_id", sa.String(160), nullable=True),
+        sa.Column("amount_minor", sa.Integer(), nullable=False),
+        sa.Column("bonus_amount_minor", sa.Integer(), nullable=False),
+        sa.Column("card_amount_minor", sa.Integer(), nullable=False),
+        sa.Column("currency", sa.String(3), nullable=False),
+        sa.Column("status", payment_status, nullable=False),
+        sa.Column("idempotency_key", sa.String(128), nullable=False),
+        sa.Column("request_hash", sa.String(64), nullable=False),
+        sa.Column("payment_method", sa.String(40), nullable=False),
+        sa.Column("save_card", sa.Boolean(), nullable=False),
+        sa.Column("checkout_url", sa.String(500), nullable=True),
+        sa.Column("checkout_expires_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("failure_code", sa.String(80), nullable=True),
+        sa.Column("failure_message", sa.String(255), nullable=True),
+        sa.Column("authorized_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("captured_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("cancelled_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("failed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
+        sa.ForeignKeyConstraint(["company_id"], ["companies.id"]),
+        sa.ForeignKeyConstraint(["car_wash_id"], ["car_washes.id"]),
+        sa.ForeignKeyConstraint(["station_id"], ["wash_stations.id"]),
+        sa.ForeignKeyConstraint(["reservation_id"], ["station_reservations.id"]),
+        sa.ForeignKeyConstraint(["tariff_version_id"], ["tariff_versions.id"]),
+        sa.UniqueConstraint("user_id", "idempotency_key", name="uq_payment_user_idempotency"),
+        sa.UniqueConstraint("reservation_id", name="uq_payment_reservation"),
+        sa.CheckConstraint("amount_minor >= 0", name="ck_payment_amount_nonnegative"),
+        sa.CheckConstraint("bonus_amount_minor >= 0", name="ck_payment_bonus_nonnegative"),
+        sa.CheckConstraint("card_amount_minor >= 0", name="ck_payment_card_nonnegative"),
+        sa.CheckConstraint("amount_minor = bonus_amount_minor + card_amount_minor", name="ck_payment_amount_components"),
+    )
+    for column in ("user_id", "company_id", "car_wash_id", "station_id", "status"):
+        op.create_index(f"ix_payment_transactions_{column}", "payment_transactions", [column])
+    op.create_index("ix_payment_transactions_provider_payment_id", "payment_transactions", ["provider_payment_id"], unique=True)
+    op.create_table(
+        "refunds",
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("payment_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("amount_minor", sa.Integer(), nullable=False),
+        sa.Column("reason", sa.String(255), nullable=False),
+        sa.Column("status", refund_status, nullable=False),
+        sa.Column("provider_refund_id", sa.String(160), nullable=True),
+        sa.Column("idempotency_key", sa.String(128), nullable=False, unique=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["payment_id"], ["payment_transactions.id"]),
+        sa.CheckConstraint("amount_minor > 0", name="ck_refund_amount_positive"),
+    )
+    op.create_index("ix_refunds_payment_id", "refunds", ["payment_id"])
 
 
 def downgrade() -> None:
+    op.drop_table("refunds")
+    op.drop_table("payment_transactions")
     op.drop_table("audit_logs")
     op.drop_table("station_reservations")
+    op.drop_constraint("ck_users_bonus_nonnegative", "users", type_="check")
+    op.drop_column("users", "bonus_balance_minor")
+    postgresql.ENUM(name="refund_status").drop(op.get_bind(), checkfirst=True)
+    postgresql.ENUM(name="payment_status").drop(op.get_bind(), checkfirst=True)
     postgresql.ENUM(name="reservation_status").drop(op.get_bind(), checkfirst=True)
