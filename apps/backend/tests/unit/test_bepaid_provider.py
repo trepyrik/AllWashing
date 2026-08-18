@@ -1,0 +1,459 @@
+import base64
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from app.core.config import Settings
+from app.integrations.payment_provider.base import (
+    PaymentStatusExpectation,
+    ProviderPaymentState,
+)
+from app.integrations.payment_provider.bepaid import BePaidPaymentProvider
+from app.integrations.payment_provider.errors import (
+    ProviderAuthenticationError,
+    ProviderCapabilityError,
+    ProviderProtocolError,
+    ProviderTimeoutError,
+    ProviderValidationError,
+)
+from app.integrations.payment_provider.factory import get_payment_provider_for_account
+from app.integrations.payment_provider.http import PaymentHttpClient
+from app.modules.payment_accounts.credentials import (
+    BePaidCredentials,
+    InMemoryPaymentCredentialResolver,
+    PaymentProviderCredentials,
+)
+from app.modules.payment_accounts.errors import PaymentCredentialUnavailable
+from app.modules.payment_accounts.models import (
+    PaymentProviderAccount,
+    PaymentProviderAccountMode,
+    PaymentProviderAccountStatus,
+)
+
+SHOP_ID = "sandbox-shop-123"
+SECRET_KEY = "sandbox-secret-that-must-not-leak"
+PAYMENT_ID = "7ed9e8cc-170f-4e7d-bdbf-cbe66f82be10"
+TOKEN = "checkout-token-123"
+REDIRECT_URL = "https://checkout.bepaid.by/v2/checkout?token=checkout-token-123"
+
+
+def bepaid_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "secret_key": "test-secret-key-that-is-at-least-32-characters",
+        "env": "test",
+        "payment_provider": "bepaid",
+        "payment_provider_mode": "sandbox",
+        "allow_fake_payment_provider": False,
+        "payment_return_base_url": "https://app.example.test/payments/return?source=app",
+        "payment_webhook_base_url": "https://api.example.test/api/v1/payments/webhooks",
+        "bepaid_sandbox_shop_id": SHOP_ID,
+        "bepaid_sandbox_secret_key": SECRET_KEY,
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def account(**overrides: object) -> PaymentProviderAccount:
+    values: dict[str, object] = {
+        "id": uuid4(),
+        "company_id": uuid4(),
+        "provider": "bepaid",
+        "provider_mode": PaymentProviderAccountMode.SANDBOX,
+        "external_merchant_id": SHOP_ID,
+        "credential_reference": "bepaid/sandbox/test",
+        "status": PaymentProviderAccountStatus.ACTIVE,
+        "is_default": True,
+    }
+    values.update(overrides)
+    return PaymentProviderAccount(**values)
+
+
+def credentials() -> BePaidCredentials:
+    return BePaidCredentials(shop_id=SHOP_ID, secret_key=SECRET_KEY)
+
+
+def expected() -> PaymentStatusExpectation:
+    return PaymentStatusExpectation(payment_id=PAYMENT_ID, amount_minor=1000, currency="BYN")
+
+
+def checkout_status(
+    *,
+    status: str = "incomplete",
+    finished: bool = False,
+    expired: bool = False,
+    amount: int = 1000,
+    currency: str = "BYN",
+    tracking_id: str = PAYMENT_ID,
+    test: bool = True,
+    shop_id: str = SHOP_ID,
+    authorization_status: str | None = None,
+) -> dict[str, object]:
+    gateway_response: dict[str, object] = {}
+    if authorization_status is not None:
+        gateway_response["authorization"] = {
+            "uid": "a9bb2a8d-0a4d-4014-ad67-08c44b782d12",
+            "status": authorization_status,
+            "amount": amount,
+            "currency": currency,
+        }
+    return {
+        "checkout": {
+            "token": TOKEN,
+            "shop_id": shop_id,
+            "transaction_type": "authorization",
+            "test": test,
+            "finished": finished,
+            "expired": expired,
+            "status": status,
+            "gateway_response": gateway_response,
+            "order": {
+                "amount": amount,
+                "currency": currency,
+                "tracking_id": tracking_id,
+            },
+            "card_info": {"number": "4111111111111111", "cvv": "123"},
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_hosted_authorization_request_is_server_owned_and_maps_response() -> None:
+    captured: httpx.Request | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured
+        captured = request
+        return httpx.Response(
+            201,
+            json={"checkout": {"token": TOKEN, "redirect_url": REDIRECT_URL}},
+            headers={"X-Request-ID": "provider-request-1"},
+        )
+
+    settings = bepaid_settings()
+    expires_at = datetime(2026, 8, 19, 12, 30, tzinfo=UTC)
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(handler)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        result = await provider.create_authorization(
+            payment_id=PAYMENT_ID,
+            amount_minor=1000,
+            currency="BYN",
+            request_id="request-1",
+            expires_at=expires_at,
+        )
+
+    assert captured is not None
+    body = json.loads(captured.content)
+    checkout = body["checkout"]
+    assert captured.url == "https://checkout.bepaid.by/ctp/api/checkouts"
+    assert captured.headers["Content-Type"] == "application/json"
+    assert captured.headers["Accept"] == "application/json"
+    assert captured.headers["X-API-Version"] == "2"
+    assert captured.headers["X-Request-ID"] == "request-1"
+    expected_basic = base64.b64encode(f"{SHOP_ID}:{SECRET_KEY}".encode()).decode()
+    assert captured.headers["Authorization"] == f"Basic {expected_basic}"
+    assert checkout["test"] is True
+    assert checkout["transaction_type"] == "authorization"
+    assert checkout["attempts"] == 1
+    assert checkout["order"] == {
+        "amount": 1000,
+        "currency": "BYN",
+        "description": f"AllWashing authorization {PAYMENT_ID}",
+        "tracking_id": PAYMENT_ID,
+        "expired_at": "2026-08-19T12:30:00+00:00",
+    }
+    assert checkout["settings"] == {
+        "success_url": "https://app.example.test/payments/return?source=app&result=success",
+        "decline_url": "https://app.example.test/payments/return?source=app&result=decline",
+        "fail_url": "https://app.example.test/payments/return?source=app&result=fail",
+        "cancel_url": "https://app.example.test/payments/return?source=app&result=cancel",
+        "notification_url": "https://api.example.test/api/v1/payments/webhooks/bepaid",
+        "language": "en",
+    }
+    assert checkout["payment_method"]["types"] == ["credit_card"]
+    assert result.provider_payment_id == TOKEN
+    assert result.checkout_url == REDIRECT_URL
+    assert result.provider_request_id == "provider-request-1"
+    assert result.customer_action_required
+
+
+@pytest.mark.parametrize(
+    "redirect_url",
+    [
+        "http://checkout.bepaid.by/v2/checkout?token=x",
+        "https://evil.example/v2/checkout?token=x",
+        "https://checkout.bepaid.by.evil.example/v2/checkout?token=x",
+        "https://user@checkout.bepaid.by/v2/checkout?token=x",
+    ],
+)
+@pytest.mark.asyncio
+async def test_checkout_redirect_must_be_allowed_https_host(redirect_url: str) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201, json={"checkout": {"token": TOKEN, "redirect_url": redirect_url}}
+        )
+
+    settings = bepaid_settings()
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(handler)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        with pytest.raises(ProviderProtocolError):
+            await provider.create_authorization(
+                payment_id=PAYMENT_ID,
+                amount_minor=1000,
+                currency="BYN",
+                request_id="request-redirect",
+                expires_at=datetime.now(UTC) + timedelta(minutes=10),
+            )
+
+
+@pytest.mark.asyncio
+async def test_authentication_error_is_safe() -> None:
+    settings = bepaid_settings()
+    async with PaymentHttpClient(
+        settings=settings,
+        transport=httpx.MockTransport(lambda _: httpx.Response(401, json={"message": "raw"})),
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        with pytest.raises(ProviderAuthenticationError, match="temporarily unavailable") as error:
+            await provider.create_authorization(
+                payment_id=PAYMENT_ID,
+                amount_minor=1000,
+                currency="BYN",
+                request_id="request-auth",
+                expires_at=datetime.now(UTC) + timedelta(minutes=10),
+            )
+    assert "raw" not in repr(error.value)
+    assert SECRET_KEY not in repr(error.value)
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_ambiguous_not_retried_and_does_not_log_authorization(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    attempts = 0
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ReadTimeout("timed out after submission", request=request)
+
+    settings = bepaid_settings(payment_max_retries=5)
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(timeout)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        with pytest.raises(ProviderTimeoutError) as error:
+            await provider.create_authorization(
+                payment_id=PAYMENT_ID,
+                amount_minor=1000,
+                currency="BYN",
+                request_id="request-timeout",
+                expires_at=datetime.now(UTC) + timedelta(minutes=10),
+            )
+    assert error.value.ambiguous
+    assert attempts == 1
+    output = capsys.readouterr().out + capsys.readouterr().err
+    assert SECRET_KEY not in output
+    assert "Authorization" not in output
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(201, content=b"not-json", headers={"Content-Type": "application/json"}),
+        httpx.Response(201, text="<html>error</html>", headers={"Content-Type": "text/html"}),
+        httpx.Response(201, json={"checkout": {"redirect_url": REDIRECT_URL}}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_malformed_or_unexpected_checkout_response_is_rejected(
+    response: httpx.Response,
+) -> None:
+    settings = bepaid_settings()
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(lambda _: response)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        with pytest.raises(ProviderProtocolError):
+            await provider.create_authorization(
+                payment_id=PAYMENT_ID,
+                amount_minor=1000,
+                currency="BYN",
+                request_id="request-malformed",
+                expires_at=datetime.now(UTC) + timedelta(minutes=10),
+            )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_state"),
+    [
+        (checkout_status(), ProviderPaymentState.CUSTOMER_ACTION_REQUIRED),
+        (
+            checkout_status(status="successful", finished=True, authorization_status="successful"),
+            ProviderPaymentState.AUTHORIZED,
+        ),
+        (checkout_status(status="failed", finished=True), ProviderPaymentState.FAILED),
+        (
+            checkout_status(status="incomplete", finished=False, expired=True),
+            ProviderPaymentState.EXPIRED,
+        ),
+        (checkout_status(status="future_status", finished=True), ProviderPaymentState.UNKNOWN),
+    ],
+)
+@pytest.mark.asyncio
+async def test_checkout_status_is_normalized_without_retaining_card_data(
+    payload: dict[str, object], expected_state: ProviderPaymentState
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url == f"https://checkout.bepaid.by/ctp/api/checkouts/{TOKEN}"
+        assert request.headers["X-API-Version"] == "2"
+        return httpx.Response(200, json=payload)
+
+    settings = bepaid_settings()
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(handler)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        result = await provider.get_payment_status(
+            provider_payment_id=TOKEN,
+            request_id="status-request",
+            expectation=expected(),
+        )
+    assert result.status == expected_state
+    assert "4111111111111111" not in repr(result)
+    assert "cvv" not in repr(result).lower()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        checkout_status(amount=1001),
+        checkout_status(currency="USD"),
+        checkout_status(tracking_id="another-payment"),
+        checkout_status(test=False),
+        checkout_status(shop_id="another-shop"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_checkout_status_mismatches_are_rejected(payload: dict[str, object]) -> None:
+    settings = bepaid_settings()
+    async with PaymentHttpClient(
+        settings=settings,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload)),
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        with pytest.raises(ProviderValidationError):
+            await provider.get_payment_status(
+                provider_payment_id=TOKEN,
+                request_id="status-mismatch",
+                expectation=expected(),
+            )
+
+
+@pytest.mark.asyncio
+async def test_transaction_uid_status_uses_gateway_v3_and_normalizes_success() -> None:
+    transaction_id = "a9bb2a8d-0a4d-4014-ad67-08c44b782d12"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == f"https://gateway.bepaid.by/transactions/{transaction_id}"
+        assert request.headers["X-API-Version"] == "3"
+        return httpx.Response(
+            200,
+            json={
+                "transaction": {
+                    "uid": transaction_id,
+                    "type": "authorization",
+                    "status": "successful",
+                    "amount": 1000,
+                    "currency": "BYN",
+                    "tracking_id": PAYMENT_ID,
+                    "test": True,
+                    "credit_card": {"number": "4111111111111111", "cvv": "123"},
+                }
+            },
+        )
+
+    settings = bepaid_settings()
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(handler)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        result = await provider.get_payment_status(
+            provider_payment_id=TOKEN,
+            provider_transaction_id=transaction_id,
+            request_id="transaction-status",
+            expectation=expected(),
+        )
+    assert result.status == ProviderPaymentState.AUTHORIZED
+    assert result.provider_transaction_id == transaction_id
+    assert "4111111111111111" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_unimplemented_bepaid_capabilities_fail_explicitly() -> None:
+    provider = BePaidPaymentProvider(
+        account=account(), credentials=credentials(), settings=bepaid_settings()
+    )
+    with pytest.raises(ProviderCapabilityError):
+        await provider.capture(provider_payment_id=TOKEN, amount_minor=1000, request_id="capture")
+    with pytest.raises(ProviderCapabilityError):
+        await provider.void_authorization(provider_payment_id=TOKEN, request_id="void")
+    with pytest.raises(ProviderCapabilityError):
+        await provider.refund(provider_payment_id=TOKEN, amount_minor=1000, request_id="refund")
+    with pytest.raises(ProviderCapabilityError):
+        provider.verify_and_parse_webhook(b"{}", "signature")
+
+
+def test_adapter_itself_refuses_production_account_mode() -> None:
+    with pytest.raises(ProviderCapabilityError):
+        BePaidPaymentProvider(
+            account=account(provider_mode=PaymentProviderAccountMode.PRODUCTION),
+            credentials=credentials(),
+            settings=bepaid_settings(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_factory_rejects_wrong_credential_type_or_merchant_identity() -> None:
+    settings = bepaid_settings()
+    configured_account = account()
+    wrong_type = InMemoryPaymentCredentialResolver(
+        {configured_account.credential_reference: PaymentProviderCredentials(api_key="safe-test")}
+    )
+    with pytest.raises(PaymentCredentialUnavailable):
+        await get_payment_provider_for_account(configured_account, wrong_type, settings=settings)
+
+    wrong_merchant = InMemoryPaymentCredentialResolver(
+        {
+            configured_account.credential_reference: BePaidCredentials(
+                shop_id="different-shop", secret_key="safe-test"
+            )
+        }
+    )
+    with pytest.raises(PaymentCredentialUnavailable):
+        await get_payment_provider_for_account(
+            configured_account, wrong_merchant, settings=settings
+        )

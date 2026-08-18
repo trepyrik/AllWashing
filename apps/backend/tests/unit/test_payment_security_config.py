@@ -6,6 +6,7 @@ from app.core.config import Settings
 SECRET_KEY = "application-secret-that-is-at-least-32-characters"
 API_KEY = "provider-api-key-must-not-be-serialized"
 WEBHOOK_SECRET = "provider-webhook-secret-must-not-be-serialized"
+BEPAID_SECRET = "bepaid-secret-must-not-be-serialized"
 
 
 def real_provider_settings(**overrides: object) -> dict[str, object]:
@@ -90,3 +91,46 @@ def test_secret_values_are_absent_from_serialization_and_repr() -> None:
     for secret in (SECRET_KEY, API_KEY, WEBHOOK_SECRET, "fake-secret-must-not-be-serialized"):
         assert secret not in serialized
         assert secret not in representation
+
+
+def bepaid_settings(**overrides: object) -> dict[str, object]:
+    values: dict[str, object] = {
+        "secret_key": SECRET_KEY,
+        "env": "test",
+        "payment_provider": "bepaid",
+        "payment_provider_mode": "sandbox",
+        "allow_fake_payment_provider": False,
+        "payment_return_base_url": "https://app.example.test/payments/return",
+        "payment_webhook_base_url": "https://api.example.test/payments/webhooks",
+        "bepaid_sandbox_shop_id": "sandbox-shop",
+        "bepaid_sandbox_secret_key": BEPAID_SECRET,
+    }
+    values.update(overrides)
+    return values
+
+
+def test_bepaid_requires_sandbox_credentials_and_https_callbacks() -> None:
+    with pytest.raises(ValidationError, match="BEPAID_SANDBOX_SHOP_ID"):
+        Settings(**bepaid_settings(bepaid_sandbox_shop_id=None))
+    with pytest.raises(ValidationError, match="BEPAID_SANDBOX_SECRET_KEY"):
+        Settings(**bepaid_settings(bepaid_sandbox_secret_key=None))
+    with pytest.raises(ValidationError, match="return URL must use HTTPS"):
+        Settings(**bepaid_settings(payment_return_base_url="http://app.example.test/return"))
+
+
+@pytest.mark.parametrize(
+    ("environment", "mode"),
+    [("production", "sandbox"), ("production", "production"), ("test", "production")],
+)
+def test_bepaid_production_combinations_fail_closed(environment: str, mode: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(**bepaid_settings(env=environment, payment_provider_mode=mode))
+
+
+def test_bepaid_settings_do_not_serialize_credentials() -> None:
+    settings = Settings(**bepaid_settings())
+
+    assert "bepaid_sandbox_shop_id" not in settings.model_dump()
+    assert "bepaid_sandbox_secret_key" not in settings.model_dump()
+    assert BEPAID_SECRET not in settings.model_dump_json()
+    assert BEPAID_SECRET not in repr(settings)

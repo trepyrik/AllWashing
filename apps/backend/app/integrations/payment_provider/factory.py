@@ -1,8 +1,12 @@
 from app.core.config import Settings, get_settings
 from app.integrations.payment_provider.base import PaymentProvider
+from app.integrations.payment_provider.bepaid import BePaidPaymentProvider
 from app.integrations.payment_provider.fake import FakePaymentProvider
-from app.modules.payment_accounts.credentials import PaymentCredentialResolver
-from app.modules.payment_accounts.errors import PaymentAccountEnvironmentMismatch
+from app.modules.payment_accounts.credentials import BePaidCredentials, PaymentCredentialResolver
+from app.modules.payment_accounts.errors import (
+    PaymentAccountEnvironmentMismatch,
+    PaymentCredentialUnavailable,
+)
 from app.modules.payment_accounts.models import PaymentProviderAccount
 from app.modules.payment_accounts.resolver import runtime_account_mode
 
@@ -27,11 +31,22 @@ async def get_payment_provider_for_account(
         config
     ):
         raise PaymentAccountEnvironmentMismatch()
-    await credential_resolver.resolve(account.credential_reference)
+    credentials = await credential_resolver.resolve(account.credential_reference)
     if account.provider == "fake":
         if config.is_production:
             raise PaymentAccountEnvironmentMismatch()
         return FakePaymentProvider()
+    if account.provider == "bepaid":
+        if (
+            not isinstance(credentials, BePaidCredentials)
+            or account.external_merchant_id != credentials.shop_id
+        ):
+            raise PaymentCredentialUnavailable()
+        return BePaidPaymentProvider(
+            account=account,
+            credentials=credentials,
+            settings=config,
+        )
     raise RuntimeError("Configured payment provider adapter is unavailable")
 
 
@@ -40,6 +55,12 @@ def payment_configuration_readiness(settings: Settings | None = None) -> tuple[b
     if config.payment_provider == "fake":
         if config.is_production:
             return False, "Fake payment provider is forbidden"
+        return True, "ready"
+    if config.payment_provider == "bepaid":
+        if config.is_production or config.payment_provider_mode.value != "sandbox":
+            return False, "Configured payment provider adapter is unavailable"
+        if not config.bepaid_sandbox_shop_id or config.bepaid_sandbox_secret_key is None:
+            return False, "Configured payment provider credentials are unavailable"
         return True, "ready"
     return False, "Configured payment provider adapter is unavailable"
 

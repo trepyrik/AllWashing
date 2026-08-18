@@ -1,0 +1,378 @@
+import base64
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any, NoReturn
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+from app.core.config import PaymentProviderMode, Settings
+from app.integrations.payment_provider.base import (
+    AuthorizationResult,
+    CaptureResult,
+    PaymentStatusExpectation,
+    ProviderPaymentState,
+    ProviderPaymentStatus,
+    RefundResult,
+    VerifiedWebhookEvent,
+    VoidResult,
+)
+from app.integrations.payment_provider.errors import (
+    ProviderCapabilityError,
+    ProviderProtocolError,
+    ProviderValidationError,
+)
+from app.integrations.payment_provider.http import PaymentHttpClient, ProviderHttpResponse
+from app.modules.payment_accounts.credentials import BePaidCredentials
+from app.modules.payment_accounts.models import (
+    PaymentProviderAccount,
+    PaymentProviderAccountMode,
+)
+
+BEPAID_CHECKOUT_API_URL = "https://checkout.bepaid.by/ctp/api/checkouts"
+BEPAID_GATEWAY_API_URL = "https://gateway.bepaid.by"
+BEPAID_CHECKOUT_API_VERSION = "2"
+BEPAID_GATEWAY_API_VERSION = "3"
+BEPAID_ALLOWED_CHECKOUT_HOSTS = frozenset({"checkout.bepaid.by"})
+
+
+class BePaidPaymentProvider:
+    """Sandbox-only bePaid hosted-checkout authorization adapter."""
+
+    name = "bepaid"
+
+    def __init__(
+        self,
+        *,
+        account: PaymentProviderAccount,
+        credentials: BePaidCredentials,
+        settings: Settings,
+        http_client: PaymentHttpClient | None = None,
+    ) -> None:
+        if (
+            settings.is_production
+            or settings.payment_provider_mode != PaymentProviderMode.SANDBOX
+            or account.provider_mode != PaymentProviderAccountMode.SANDBOX
+        ):
+            raise ProviderCapabilityError()
+        if account.provider != self.name or account.external_merchant_id != credentials.shop_id:
+            raise ProviderValidationError()
+        self._account_id = account.id
+        self._credentials = credentials
+        self._settings = settings
+        self._http_client = http_client
+
+    def __repr__(self) -> str:
+        return f"BePaidPaymentProvider(account_id={self._account_id!s}, mode=SANDBOX)"
+
+    async def create_authorization(
+        self,
+        *,
+        payment_id: str,
+        amount_minor: int,
+        currency: str,
+        request_id: str,
+        expires_at: datetime,
+    ) -> AuthorizationResult:
+        if amount_minor <= 0 or currency != "BYN" or expires_at.tzinfo is None:
+            raise ProviderValidationError()
+        response = await self._request(
+            "POST",
+            BEPAID_CHECKOUT_API_URL,
+            request_id=request_id,
+            headers=self._headers(BEPAID_CHECKOUT_API_VERSION),
+            json_body={
+                "checkout": {
+                    "test": True,
+                    "transaction_type": "authorization",
+                    "attempts": 1,
+                    "order": {
+                        "amount": amount_minor,
+                        "currency": currency,
+                        "description": f"AllWashing authorization {payment_id}",
+                        "tracking_id": payment_id,
+                        "expired_at": expires_at.astimezone(UTC).isoformat(timespec="seconds"),
+                    },
+                    "settings": self._callback_settings(),
+                    "payment_method": {
+                        "types": ["credit_card"],
+                        "excluded_brands": ["apple_pay", "google_pay", "samsung_pay"],
+                    },
+                }
+            },
+        )
+        checkout = self._object(response.payload, "checkout", response.provider_request_id)
+        token = self._required_string(checkout, "token", response.provider_request_id)
+        redirect_url = self._required_string(checkout, "redirect_url", response.provider_request_id)
+        self._validate_checkout_url(redirect_url, response.provider_request_id)
+        return AuthorizationResult(
+            provider_payment_id=token,
+            checkout_url=redirect_url,
+            provider_request_id=response.provider_request_id,
+            provider_account_id=self._credentials.shop_id,
+            customer_action_required=True,
+        )
+
+    async def get_payment_status(
+        self,
+        *,
+        provider_payment_id: str,
+        request_id: str,
+        expectation: PaymentStatusExpectation | None = None,
+        provider_transaction_id: str | None = None,
+    ) -> ProviderPaymentStatus:
+        if expectation is None:
+            raise ProviderValidationError()
+        if provider_transaction_id is not None:
+            response = await self._request(
+                "GET",
+                f"{BEPAID_GATEWAY_API_URL}/transactions/{quote(provider_transaction_id, safe='')}",
+                request_id=request_id,
+                headers=self._headers(BEPAID_GATEWAY_API_VERSION),
+            )
+            return self._normalize_transaction_status(
+                response,
+                checkout_token=provider_payment_id,
+                expected_transaction_id=provider_transaction_id,
+                expectation=expectation,
+            )
+        response = await self._request(
+            "GET",
+            f"{BEPAID_CHECKOUT_API_URL}/{quote(provider_payment_id, safe='')}",
+            request_id=request_id,
+            headers=self._headers(BEPAID_CHECKOUT_API_VERSION),
+        )
+        return self._normalize_checkout_status(
+            response,
+            checkout_token=provider_payment_id,
+            expectation=expectation,
+        )
+
+    async def capture(
+        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+    ) -> CaptureResult:
+        self._unsupported()
+
+    async def void_authorization(self, *, provider_payment_id: str, request_id: str) -> VoidResult:
+        self._unsupported()
+
+    async def refund(
+        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+    ) -> RefundResult:
+        self._unsupported()
+
+    def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent:
+        self._unsupported()
+
+    @staticmethod
+    def _unsupported() -> NoReturn:
+        raise ProviderCapabilityError()
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        request_id: str,
+        headers: Mapping[str, str],
+        json_body: Mapping[str, object] | None = None,
+    ) -> ProviderHttpResponse:
+        if self._http_client is not None:
+            return await self._http_client.request(
+                method,
+                url,
+                request_id=request_id,
+                headers=headers,
+                json_body=json_body,
+            )
+        async with PaymentHttpClient(settings=self._settings) as client:
+            return await client.request(
+                method,
+                url,
+                request_id=request_id,
+                headers=headers,
+                json_body=json_body,
+            )
+
+    def _headers(self, api_version: str) -> dict[str, str]:
+        raw_credentials = (
+            f"{self._credentials.shop_id}:{self._credentials.secret_key.get_secret_value()}"
+        ).encode()
+        authorization = base64.b64encode(raw_credentials).decode("ascii")
+        return {
+            "Authorization": f"Basic {authorization}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-API-Version": api_version,
+        }
+
+    def _callback_settings(self) -> dict[str, object]:
+        return_base = self._required_config_url(self._settings.payment_return_base_url)
+        webhook_base = self._required_config_url(self._settings.payment_webhook_base_url)
+        return {
+            "success_url": self._result_url(return_base, "success"),
+            "decline_url": self._result_url(return_base, "decline"),
+            "fail_url": self._result_url(return_base, "fail"),
+            "cancel_url": self._result_url(return_base, "cancel"),
+            "notification_url": self._append_path(webhook_base, "bepaid"),
+            "language": "en",
+        }
+
+    @staticmethod
+    def _required_config_url(value: object | None) -> str:
+        if value is None:
+            raise ProviderValidationError()
+        return str(value)
+
+    @staticmethod
+    def _result_url(base: str, result: str) -> str:
+        parsed = urlsplit(base)
+        query = parse_qsl(parsed.query, keep_blank_values=True)
+        query.append(("result", result))
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), ""))
+
+    @staticmethod
+    def _append_path(base: str, segment: str) -> str:
+        parsed = urlsplit(base)
+        path = f"{parsed.path.rstrip('/')}/{segment}"
+        return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+    @staticmethod
+    def _validate_checkout_url(url: str, provider_request_id: str | None) -> None:
+        parsed = urlsplit(url)
+        try:
+            invalid_port = parsed.port not in {None, 443}
+        except ValueError as exc:
+            raise ProviderProtocolError(provider_request_id=provider_request_id) from exc
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in BEPAID_ALLOWED_CHECKOUT_HOSTS
+            or parsed.username is not None
+            or parsed.password is not None
+            or invalid_port
+        ):
+            raise ProviderProtocolError(provider_request_id=provider_request_id)
+
+    def _normalize_checkout_status(
+        self,
+        response: ProviderHttpResponse,
+        *,
+        checkout_token: str,
+        expectation: PaymentStatusExpectation,
+    ) -> ProviderPaymentStatus:
+        checkout = self._object(response.payload, "checkout", response.provider_request_id)
+        if self._required_string(checkout, "token", response.provider_request_id) != checkout_token:
+            raise ProviderValidationError(provider_request_id=response.provider_request_id)
+        if str(checkout.get("shop_id")) != self._credentials.shop_id:
+            raise ProviderValidationError(provider_request_id=response.provider_request_id)
+        if checkout.get("transaction_type") != "authorization" or checkout.get("test") is not True:
+            raise ProviderValidationError(provider_request_id=response.provider_request_id)
+        order = self._object(checkout, "order", response.provider_request_id)
+        self._validate_expected(order, expectation, response.provider_request_id)
+
+        gateway_response = checkout.get("gateway_response")
+        authorization = (
+            gateway_response.get("authorization") if isinstance(gateway_response, dict) else None
+        )
+        transaction_id = (
+            str(authorization.get("uid"))
+            if isinstance(authorization, dict) and authorization.get("uid")
+            else None
+        )
+        provider_status = checkout.get("status")
+        if checkout.get("expired") is True:
+            state = ProviderPaymentState.EXPIRED
+        elif checkout.get("finished") is not True:
+            state = ProviderPaymentState.CUSTOMER_ACTION_REQUIRED
+        elif provider_status == "successful":
+            if not isinstance(authorization, dict) or authorization.get("status") != "successful":
+                raise ProviderProtocolError(provider_request_id=response.provider_request_id)
+            self._validate_amount_currency(authorization, expectation, response.provider_request_id)
+            state = ProviderPaymentState.AUTHORIZED
+        elif provider_status in {"failed", "error"}:
+            state = ProviderPaymentState.FAILED
+        elif provider_status == "incomplete":
+            state = ProviderPaymentState.CUSTOMER_ACTION_REQUIRED
+        else:
+            state = ProviderPaymentState.UNKNOWN
+        return ProviderPaymentStatus(
+            status=state,
+            provider_payment_id=checkout_token,
+            amount_minor=expectation.amount_minor,
+            currency=expectation.currency,
+            provider_request_id=response.provider_request_id,
+            provider_transaction_id=transaction_id,
+        )
+
+    def _normalize_transaction_status(
+        self,
+        response: ProviderHttpResponse,
+        *,
+        checkout_token: str,
+        expected_transaction_id: str,
+        expectation: PaymentStatusExpectation,
+    ) -> ProviderPaymentStatus:
+        transaction = self._object(response.payload, "transaction", response.provider_request_id)
+        if (
+            self._required_string(transaction, "uid", response.provider_request_id)
+            != expected_transaction_id
+            or transaction.get("type") != "authorization"
+            or transaction.get("test") is not True
+        ):
+            raise ProviderValidationError(provider_request_id=response.provider_request_id)
+        self._validate_expected(transaction, expectation, response.provider_request_id)
+        provider_status = transaction.get("status")
+        if provider_status == "successful":
+            state = ProviderPaymentState.AUTHORIZED
+        elif provider_status == "failed":
+            state = ProviderPaymentState.FAILED
+        elif provider_status == "incomplete":
+            state = ProviderPaymentState.PENDING
+        else:
+            state = ProviderPaymentState.UNKNOWN
+        return ProviderPaymentStatus(
+            status=state,
+            provider_payment_id=checkout_token,
+            amount_minor=expectation.amount_minor,
+            currency=expectation.currency,
+            provider_request_id=response.provider_request_id,
+            provider_transaction_id=expected_transaction_id,
+        )
+
+    def _validate_expected(
+        self,
+        value: Mapping[str, Any],
+        expectation: PaymentStatusExpectation,
+        provider_request_id: str | None,
+    ) -> None:
+        if value.get("tracking_id") != expectation.payment_id:
+            raise ProviderValidationError(provider_request_id=provider_request_id)
+        self._validate_amount_currency(value, expectation, provider_request_id)
+
+    @staticmethod
+    def _validate_amount_currency(
+        value: Mapping[str, Any],
+        expectation: PaymentStatusExpectation,
+        provider_request_id: str | None,
+    ) -> None:
+        if (
+            value.get("amount") != expectation.amount_minor
+            or value.get("currency") != expectation.currency
+        ):
+            raise ProviderValidationError(provider_request_id=provider_request_id)
+
+    @staticmethod
+    def _object(
+        value: Mapping[str, Any], key: str, provider_request_id: str | None
+    ) -> dict[str, Any]:
+        item = value.get(key)
+        if not isinstance(item, dict):
+            raise ProviderProtocolError(provider_request_id=provider_request_id)
+        return item
+
+    @staticmethod
+    def _required_string(
+        value: Mapping[str, Any], key: str, provider_request_id: str | None
+    ) -> str:
+        item = value.get(key)
+        if not isinstance(item, str) or not item:
+            raise ProviderProtocolError(provider_request_id=provider_request_id)
+        return item

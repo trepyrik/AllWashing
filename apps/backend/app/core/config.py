@@ -53,6 +53,27 @@ class Settings(BaseSettings):
         default=None, repr=False, exclude=True
     )
     fake_payment_webhook_secret: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    bepaid_sandbox_credential_reference: str = "bepaid/sandbox/demo"
+    bepaid_sandbox_shop_id: str | None = Field(
+        default=None,
+        repr=False,
+        exclude=True,
+        validation_alias=AliasChoices(
+            "BEPAID_SANDBOX_SHOP_ID",
+            "BACKEND_BEPAID_SANDBOX_SHOP_ID",
+            "bepaid_sandbox_shop_id",
+        ),
+    )
+    bepaid_sandbox_secret_key: SecretStr | None = Field(
+        default=None,
+        repr=False,
+        exclude=True,
+        validation_alias=AliasChoices(
+            "BEPAID_SANDBOX_SECRET_KEY",
+            "BACKEND_BEPAID_SANDBOX_SECRET_KEY",
+            "bepaid_sandbox_secret_key",
+        ),
+    )
 
     equipment_provider: str = "fake"
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
@@ -76,6 +97,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_payment_security_configuration(self) -> "Settings":
         is_fake = self.payment_provider == "fake"
+        is_bepaid = self.payment_provider == "bepaid"
 
         if self.is_production:
             if is_fake or self.allow_fake_payment_provider:
@@ -104,16 +126,29 @@ class Settings(BaseSettings):
                 missing.append("PAYMENT_RETURN_BASE_URL")
             if self.payment_webhook_base_url is None:
                 missing.append("PAYMENT_WEBHOOK_BASE_URL")
-            if (
-                self.payment_provider_api_key is None
-                or not self.payment_provider_api_key.get_secret_value()
-            ):
-                missing.append("PAYMENT_PROVIDER_API_KEY")
-            if (
-                self.payment_provider_webhook_secret is None
-                or not self.payment_provider_webhook_secret.get_secret_value()
-            ):
-                missing.append("PAYMENT_PROVIDER_WEBHOOK_SECRET")
+            if is_bepaid:
+                if self.is_production or self.payment_provider_mode != PaymentProviderMode.SANDBOX:
+                    raise ValueError("bePaid adapter supports sandbox mode only")
+                self._require_https_callback(self.payment_return_base_url, "return")
+                self._require_https_callback(self.payment_webhook_base_url, "webhook")
+                if not self.bepaid_sandbox_shop_id:
+                    missing.append("BEPAID_SANDBOX_SHOP_ID")
+                if (
+                    self.bepaid_sandbox_secret_key is None
+                    or not self.bepaid_sandbox_secret_key.get_secret_value()
+                ):
+                    missing.append("BEPAID_SANDBOX_SECRET_KEY")
+            else:
+                if (
+                    self.payment_provider_api_key is None
+                    or not self.payment_provider_api_key.get_secret_value()
+                ):
+                    missing.append("PAYMENT_PROVIDER_API_KEY")
+                if (
+                    self.payment_provider_webhook_secret is None
+                    or not self.payment_provider_webhook_secret.get_secret_value()
+                ):
+                    missing.append("PAYMENT_PROVIDER_WEBHOOK_SECRET")
             if missing:
                 raise ValueError("Missing mandatory payment configuration: " + ", ".join(missing))
         return self

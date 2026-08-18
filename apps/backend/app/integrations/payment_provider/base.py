@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -9,6 +10,7 @@ class AuthorizationResult:
     checkout_url: str | None
     provider_request_id: str | None = None
     provider_account_id: str | None = None
+    customer_action_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,7 @@ class ProviderPaymentState(StrEnum):
     CAPTURED = "CAPTURED"
     VOIDED = "VOIDED"
     FAILED = "FAILED"
+    EXPIRED = "EXPIRED"
     UNKNOWN = "UNKNOWN"
 
 
@@ -57,6 +60,14 @@ class ProviderPaymentStatus:
     amount_minor: int | None = None
     currency: str | None = None
     provider_request_id: str | None = None
+    provider_transaction_id: str | None = None
+
+
+@dataclass(frozen=True)
+class PaymentStatusExpectation:
+    payment_id: str
+    amount_minor: int
+    currency: str
 
 
 @dataclass(frozen=True)
@@ -74,7 +85,13 @@ class PaymentProvider(Protocol):
     name: str
 
     async def create_authorization(
-        self, *, payment_id: str, amount_minor: int, currency: str, request_id: str
+        self,
+        *,
+        payment_id: str,
+        amount_minor: int,
+        currency: str,
+        request_id: str,
+        expires_at: datetime,
     ) -> AuthorizationResult: ...
 
     async def capture(
@@ -90,7 +107,12 @@ class PaymentProvider(Protocol):
     ) -> RefundResult: ...
 
     async def get_payment_status(
-        self, *, provider_payment_id: str, request_id: str
+        self,
+        *,
+        provider_payment_id: str,
+        request_id: str,
+        expectation: PaymentStatusExpectation | None = None,
+        provider_transaction_id: str | None = None,
     ) -> ProviderPaymentStatus: ...
 
     def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent: ...

@@ -50,6 +50,11 @@ class ProviderProtocolError(ProviderError):
     ambiguous = True
 
 
+class ProviderCapabilityError(ProviderError):
+    code = "provider_capability_unavailable"
+    public_message = "Payment operation is unavailable"
+
+
 def to_safe_domain_error(error: ProviderError) -> DomainError:
     status_code = 402 if isinstance(error, ProviderRejectedError) else 503
     return DomainError(error.code, error.public_message, status_code=status_code)

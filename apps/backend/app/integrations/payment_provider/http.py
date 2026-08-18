@@ -20,6 +20,7 @@ logger = structlog.get_logger()
 
 SAFE_RETRY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+MAX_PROVIDER_RESPONSE_BYTES = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -106,6 +107,11 @@ class PaymentHttpClient:
             if response.status_code == 204 or not response.content:
                 payload: dict[str, Any] = {}
             else:
+                if len(response.content) > MAX_PROVIDER_RESPONSE_BYTES:
+                    raise ProviderProtocolError(provider_request_id=provider_request_id)
+                content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
+                if content_type != "application/json" and not content_type.endswith("+json"):
+                    raise ProviderProtocolError(provider_request_id=provider_request_id)
                 try:
                     decoded = response.json()
                 except ValueError as exc:

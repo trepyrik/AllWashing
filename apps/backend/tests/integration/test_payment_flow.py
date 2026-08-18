@@ -3,17 +3,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
+from app.core.config import Settings
 from app.core.database import SessionFactory
 from app.core.dependencies import get_current_user
 from app.core.errors import ConflictError, DomainError, ForbiddenError
 from app.integrations.equipment.fake import FakeEquipmentProvider
 from app.integrations.payment_provider.base import AuthorizationResult
+from app.integrations.payment_provider.bepaid import BePaidPaymentProvider
 from app.integrations.payment_provider.errors import ProviderTimeoutError
 from app.integrations.payment_provider.fake import FakePaymentProvider, sign_fake_webhook
+from app.integrations.payment_provider.http import PaymentHttpClient
 from app.main import app
 from app.modules.car_washes.models import (
     CarWash,
@@ -30,11 +34,16 @@ from app.modules.car_washes.models import (
 )
 from app.modules.equipment.models import EquipmentCommand, EquipmentCommandStatus
 from app.modules.equipment.processor import process_available_commands
+from app.modules.payment_accounts.credentials import (
+    BePaidCredentials,
+    InMemoryPaymentCredentialResolver,
+)
 from app.modules.payment_accounts.models import (
     PaymentProviderAccount,
     PaymentProviderAccountMode,
     PaymentProviderAccountStatus,
 )
+from app.modules.payment_accounts.resolver import PaymentAccountResolver
 from app.modules.payment_accounts.service import make_default_account
 from app.modules.payments.models import PaymentEvent, PaymentStatus, PaymentTransaction
 from app.modules.payments.schemas import PaymentCreate
@@ -61,12 +70,24 @@ class Domain:
 
 class TimeoutAuthorizationProvider(FakePaymentProvider):
     async def create_authorization(
-        self, *, payment_id: str, amount_minor: int, currency: str, request_id: str
+        self,
+        *,
+        payment_id: str,
+        amount_minor: int,
+        currency: str,
+        request_id: str,
+        expires_at: datetime,
     ) -> AuthorizationResult:
         raise ProviderTimeoutError(provider_request_id="provider-request-timeout")
 
 
-async def make_domain(*, user_count: int = 2) -> Domain:
+async def make_domain(
+    *,
+    user_count: int = 2,
+    account_provider: str = "fake",
+    external_merchant_id: str | None = None,
+    credential_reference: str = "fake/test",
+) -> Domain:
     async with SessionFactory() as db:
         company = Company(name=f"Test Company {uuid4()}", status=CompanyStatus.ACTIVE)
         wash = CarWash(
@@ -93,10 +114,10 @@ async def make_domain(*, user_count: int = 2) -> Domain:
         await db.flush()
         account = PaymentProviderAccount(
             company_id=company.id,
-            provider="fake",
+            provider=account_provider,
             provider_mode=PaymentProviderAccountMode.SANDBOX,
-            external_merchant_id=f"test_merchant_{uuid4()}",
-            credential_reference="fake/test",
+            external_merchant_id=external_merchant_id or f"test_merchant_{uuid4()}",
+            credential_reference=credential_reference,
             status=PaymentProviderAccountStatus.ACTIVE,
             is_default=True,
             activated_at=datetime.now(UTC),
@@ -162,6 +183,99 @@ async def reserve_and_pay(domain: Domain, *, user_index: int = 0):
         assert payment.provider_account_id == domain.account.id
         assert payment.provider_merchant_id == domain.account.external_merchant_id
         return reservation, payment
+
+
+@pytest.mark.asyncio
+async def test_duplicate_bepaid_payment_request_creates_one_hosted_checkout() -> None:
+    shop_id = f"sandbox-shop-{uuid4()}"
+    credential_reference = "bepaid/sandbox/test"
+    domain = await make_domain(
+        user_count=1,
+        account_provider="bepaid",
+        external_merchant_id=shop_id,
+        credential_reference=credential_reference,
+    )
+    settings = Settings(
+        secret_key="test-secret-key-that-is-at-least-32-characters",
+        env="test",
+        payment_provider="bepaid",
+        payment_provider_mode="sandbox",
+        allow_fake_payment_provider=False,
+        payment_return_base_url="https://app.example.test/payments/return",
+        payment_webhook_base_url="https://api.example.test/api/v1/payments/webhooks",
+        bepaid_sandbox_shop_id=shop_id,
+        bepaid_sandbox_secret_key="sandbox-secret",
+    )
+    credentials = BePaidCredentials(shop_id=shop_id, secret_key="sandbox-secret")
+    credential_resolver = InMemoryPaymentCredentialResolver({credential_reference: credentials})
+    checkout_token = f"checkout-token-{uuid4()}"
+    attempts = 0
+
+    def checkout(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(
+            201,
+            json={
+                "checkout": {
+                    "token": checkout_token,
+                    "redirect_url": f"https://checkout.bepaid.by/v2/checkout?token={checkout_token}",
+                }
+            },
+            headers={"X-Request-ID": "bepaid-request-one"},
+        )
+
+    user = domain.users[0]
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(checkout)
+    ) as http_client:
+        provider = BePaidPaymentProvider(
+            account=domain.account,
+            credentials=credentials,
+            settings=settings,
+            http_client=http_client,
+        )
+        async with SessionFactory() as db:
+            reservation = await create_reservation(
+                db, station_id=domain.station.id, user_id=user.id
+            )
+            payload = PaymentCreate(
+                reservation_id=reservation.reservation_id,
+                amount_minor=1000,
+                payment_method="BANK_CARD",
+            )
+            resolver = PaymentAccountResolver(db, settings)
+            first = await create_payment(
+                db,
+                user=user,
+                payload=payload,
+                idempotency_key="bepaid-duplicate-test",
+                provider=provider,
+                credential_resolver=credential_resolver,
+                account_resolver=resolver,
+            )
+            repeated = await create_payment(
+                db,
+                user=user,
+                payload=payload,
+                idempotency_key="bepaid-duplicate-test",
+                provider=provider,
+                credential_resolver=credential_resolver,
+                account_resolver=resolver,
+            )
+            stored = await db.get(PaymentTransaction, first.payment_id)
+            assert stored is not None
+            assert first.payment_id == repeated.payment_id
+            assert first.checkout_url == repeated.checkout_url
+            assert stored.status == PaymentStatus.CUSTOMER_ACTION_REQUIRED
+            assert stored.status != PaymentStatus.AUTHORIZED
+            assert (
+                await db.scalar(
+                    select(func.count(WashSession.id)).where(WashSession.payment_id == stored.id)
+                )
+                == 0
+            )
+    assert attempts == 1
 
 
 @pytest.mark.asyncio

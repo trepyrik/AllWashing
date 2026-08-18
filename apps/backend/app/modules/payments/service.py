@@ -68,6 +68,7 @@ async def create_payment(
     idempotency_key: str,
     provider: PaymentProvider | None = None,
     credential_resolver: PaymentCredentialResolver | None = None,
+    account_resolver: PaymentAccountResolver | None = None,
 ) -> PaymentResponse:
     request_hash = payload_hash(payload)
     request_id = current_or_create_request_id()
@@ -109,7 +110,8 @@ async def create_payment(
         wash = station.car_wash
         if wash.company_id is None:
             raise ConflictError("company_unavailable", "Car wash company is unavailable")
-        account = await PaymentAccountResolver(db).resolve_for_station(
+        resolver = account_resolver or PaymentAccountResolver(db)
+        account = await resolver.resolve_for_station(
             station.id,
             expected_company_id=wash.company_id,
             lock=True,
@@ -122,6 +124,7 @@ async def create_payment(
                 raise PaymentAccountEnvironmentMismatch()
             await credentials.resolve(account.credential_reference)
             selected_provider = provider
+        checkout_expires_at = now + timedelta(seconds=get_settings().payment_checkout_ttl_seconds)
         payment = PaymentTransaction(
             user_id=user.id,
             company_id=wash.company_id,
@@ -140,8 +143,7 @@ async def create_payment(
             request_hash=request_hash,
             payment_method=payload.payment_method,
             save_card=payload.save_card,
-            checkout_expires_at=now
-            + timedelta(seconds=get_settings().payment_checkout_ttl_seconds),
+            checkout_expires_at=checkout_expires_at,
         )
         payment.station = station
         payment.car_wash = wash
@@ -159,6 +161,7 @@ async def create_payment(
                 amount_minor=payment.card_amount_minor,
                 currency=payment.currency,
                 request_id=request_id,
+                expires_at=checkout_expires_at,
             )
         except ProviderError as exc:
             provider_error = exc
@@ -200,7 +203,11 @@ async def create_payment(
             PaymentStateMachine.transition(
                 payment,
                 expected_status=PaymentStatus.CHECKOUT_PENDING,
-                new_status=PaymentStatus.AUTHORIZATION_PENDING,
+                new_status=(
+                    PaymentStatus.CUSTOMER_ACTION_REQUIRED
+                    if authorization.customer_action_required
+                    else PaymentStatus.AUTHORIZATION_PENDING
+                ),
                 db=db,
             )
             logger.info(

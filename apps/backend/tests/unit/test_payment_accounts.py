@@ -3,10 +3,13 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from app.core.config import Settings
 from app.core.logging import REDACTED, redact_sensitive_data
 from app.modules.payment_accounts.credentials import (
+    BePaidCredentials,
     InMemoryPaymentCredentialResolver,
     PaymentProviderCredentials,
+    get_payment_credential_resolver,
 )
 from app.modules.payment_accounts.errors import (
     PaymentAccountDisabled,
@@ -172,6 +175,34 @@ async def test_resolved_credentials_do_not_repr_serialize_log_or_leak_in_errors(
     with pytest.raises(PaymentCredentialUnavailable) as exc_info:
         await resolver.resolve("missing/reference")
     assert "missing/reference" not in repr(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_bepaid_environment_credentials_are_secret_safe_and_reference_scoped() -> None:
+    secret = "bepaid-sandbox-secret-that-must-not-leak"
+    settings = Settings(
+        secret_key="application-secret-that-is-at-least-32-characters",
+        env="test",
+        payment_provider="bepaid",
+        payment_provider_mode="sandbox",
+        allow_fake_payment_provider=False,
+        payment_return_base_url="https://app.example.test/payments/return",
+        payment_webhook_base_url="https://api.example.test/payments/webhooks",
+        bepaid_sandbox_credential_reference="bepaid/sandbox/merchant-one",
+        bepaid_sandbox_shop_id="merchant-one",
+        bepaid_sandbox_secret_key=secret,
+    )
+    resolver = get_payment_credential_resolver(settings)
+
+    resolved = await resolver.resolve("bepaid/sandbox/merchant-one")
+
+    assert isinstance(resolved, BePaidCredentials)
+    assert resolved.shop_id == "merchant-one"
+    assert resolved.model_dump() == {}
+    assert secret not in resolved.model_dump_json()
+    assert secret not in repr(resolved)
+    with pytest.raises(PaymentCredentialUnavailable):
+        await resolver.resolve("bepaid/sandbox/another-merchant")
 
 
 def test_admin_schemas_reject_mass_assignment_and_credential_values() -> None:

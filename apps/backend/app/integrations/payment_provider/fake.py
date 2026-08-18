@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from datetime import datetime
 from typing import Any
 
 from app.core.errors import DomainError
@@ -23,7 +24,13 @@ class FakePaymentProvider:
         self.capture_succeeds = capture_succeeds
 
     async def create_authorization(
-        self, *, payment_id: str, amount_minor: int, currency: str, request_id: str
+        self,
+        *,
+        payment_id: str,
+        amount_minor: int,
+        currency: str,
+        request_id: str,
+        expires_at: datetime,
     ) -> AuthorizationResult:
         provider_id = f"fake_{payment_id}"
         return AuthorizationResult(
@@ -61,7 +68,12 @@ class FakePaymentProvider:
         )
 
     async def get_payment_status(
-        self, *, provider_payment_id: str, request_id: str
+        self,
+        *,
+        provider_payment_id: str,
+        request_id: str,
+        expectation: object | None = None,
+        provider_transaction_id: str | None = None,
     ) -> ProviderPaymentStatus:
         return ProviderPaymentStatus(
             status=ProviderPaymentState.AUTHORIZED,
