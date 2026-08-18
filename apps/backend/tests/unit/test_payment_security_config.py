@@ -38,9 +38,10 @@ def test_sandbox_mode_is_rejected_in_production() -> None:
         Settings(**real_provider_settings(env="production", payment_provider_mode="sandbox"))
 
 
-def test_production_mode_is_rejected_in_test() -> None:
+@pytest.mark.parametrize("environment", ["development", "test", "staging"])
+def test_production_mode_is_rejected_outside_production(environment: str) -> None:
     with pytest.raises(ValidationError, match="Production payment provider mode is forbidden"):
-        Settings(**real_provider_settings(env="test"))
+        Settings(**real_provider_settings(env=environment))
 
 
 @pytest.mark.parametrize(

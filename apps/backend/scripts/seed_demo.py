@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+from app.core.config import AppEnvironment, get_settings
 from app.core.database import SessionFactory
 from app.modules.car_washes.models import (
     CarWash,
@@ -16,14 +17,43 @@ from app.modules.car_washes.models import (
     WashProgram,
     WashStation,
 )
+from app.modules.payment_accounts.models import (
+    PaymentProviderAccount,
+    PaymentProviderAccountMode,
+    PaymentProviderAccountStatus,
+)
 
 
 async def main() -> None:
+    if get_settings().env not in {AppEnvironment.DEVELOPMENT, AppEnvironment.TEST}:
+        raise RuntimeError("Demo payment-account seed is allowed only in development/test")
     async with SessionFactory() as session:
         existing = await session.scalar(
             select(CarWash).where(CarWash.name == "AllWashing Demo Minsk")
         )
         if existing is not None:
+            account = await session.scalar(
+                select(PaymentProviderAccount).where(
+                    PaymentProviderAccount.company_id == existing.company_id,
+                    PaymentProviderAccount.provider == "fake",
+                    PaymentProviderAccount.provider_mode == PaymentProviderAccountMode.SANDBOX,
+                    PaymentProviderAccount.is_default.is_(True),
+                )
+            )
+            if account is None and existing.company_id is not None:
+                session.add(
+                    PaymentProviderAccount(
+                        company_id=existing.company_id,
+                        provider="fake",
+                        provider_mode=PaymentProviderAccountMode.SANDBOX,
+                        external_merchant_id="demo_merchant",
+                        credential_reference="fake/demo",
+                        status=PaymentProviderAccountStatus.ACTIVE,
+                        is_default=True,
+                        activated_at=datetime.now(UTC),
+                    )
+                )
+                await session.commit()
             print("Demo data already exists")
             return
 
@@ -56,6 +86,18 @@ async def main() -> None:
         ]
         session.add(wash)
         await session.flush()
+        session.add(
+            PaymentProviderAccount(
+                company_id=company.id,
+                provider="fake",
+                provider_mode=PaymentProviderAccountMode.SANDBOX,
+                external_merchant_id="demo_merchant",
+                credential_reference="fake/demo",
+                status=PaymentProviderAccountStatus.ACTIVE,
+                is_default=True,
+                activated_at=datetime.now(UTC),
+            )
+        )
         for program in programs:
             program.car_wash_id = wash.id
             session.add(program)

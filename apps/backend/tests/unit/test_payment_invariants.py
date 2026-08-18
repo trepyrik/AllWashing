@@ -61,7 +61,10 @@ def test_redirect_success_cannot_mark_payment_paid() -> None:
         )
 
 
-@pytest.mark.parametrize("field", ["status", "provider_account_id", "provider"])
+@pytest.mark.parametrize(
+    "field",
+    ["status", "provider_account_id", "provider", "company_id", "external_merchant_id"],
+)
 def test_mobile_cannot_submit_server_owned_payment_fields(field: str) -> None:
     payload = {
         "reservation_id": "c48a847f-16d8-4cc5-8500-a3b956573ac0",

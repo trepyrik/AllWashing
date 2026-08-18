@@ -85,8 +85,8 @@ class Settings(BaseSettings):
             self._require_https_callback(self.payment_return_base_url, "return")
             self._require_https_callback(self.payment_webhook_base_url, "webhook")
 
-        if self.is_test and self.payment_provider_mode == PaymentProviderMode.PRODUCTION:
-            raise ValueError("Production payment provider mode is forbidden in test")
+        if not self.is_production and self.payment_provider_mode == PaymentProviderMode.PRODUCTION:
+            raise ValueError("Production payment provider mode is forbidden outside production")
 
         if is_fake:
             if not self.allow_fake_payment_provider:

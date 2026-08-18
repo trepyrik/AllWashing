@@ -62,6 +62,7 @@ class CompanyUser(Base):
 
 class CarWash(Base):
     __tablename__ = "car_washes"
+    __table_args__ = (UniqueConstraint("company_id", "id", name="uq_car_wash_company_id"),)
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     company_id: Mapped[UUID | None] = mapped_column(

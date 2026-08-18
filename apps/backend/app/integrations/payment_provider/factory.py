@@ -1,6 +1,10 @@
 from app.core.config import Settings, get_settings
 from app.integrations.payment_provider.base import PaymentProvider
 from app.integrations.payment_provider.fake import FakePaymentProvider
+from app.modules.payment_accounts.credentials import PaymentCredentialResolver
+from app.modules.payment_accounts.errors import PaymentAccountEnvironmentMismatch
+from app.modules.payment_accounts.models import PaymentProviderAccount
+from app.modules.payment_accounts.resolver import runtime_account_mode
 
 
 def get_payment_provider() -> PaymentProvider:
@@ -10,6 +14,25 @@ def get_payment_provider() -> PaymentProvider:
             raise RuntimeError("FakePaymentProvider is forbidden in production")
         return FakePaymentProvider()
     raise RuntimeError(f"Unsupported payment provider: {settings.payment_provider}")
+
+
+async def get_payment_provider_for_account(
+    account: PaymentProviderAccount,
+    credential_resolver: PaymentCredentialResolver,
+    *,
+    settings: Settings | None = None,
+) -> PaymentProvider:
+    config = settings or get_settings()
+    if account.provider != config.payment_provider or account.provider_mode != runtime_account_mode(
+        config
+    ):
+        raise PaymentAccountEnvironmentMismatch()
+    await credential_resolver.resolve(account.credential_reference)
+    if account.provider == "fake":
+        if config.is_production:
+            raise PaymentAccountEnvironmentMismatch()
+        return FakePaymentProvider()
+    raise RuntimeError("Configured payment provider adapter is unavailable")
 
 
 def payment_configuration_readiness(settings: Settings | None = None) -> tuple[bool, str]:

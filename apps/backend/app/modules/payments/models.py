@@ -11,6 +11,8 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    event,
+    inspect,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -70,7 +72,13 @@ class PaymentTransaction(Base):
         PGUUID(as_uuid=True), ForeignKey("tariff_versions.id")
     )
     provider: Mapped[str] = mapped_column(String(32))
-    provider_account_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    provider_account_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payment_provider_accounts.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    provider_merchant_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     provider_payment_id: Mapped[str | None] = mapped_column(String(160), unique=True, index=True)
     amount_minor: Mapped[int] = mapped_column(Integer)
     bonus_amount_minor: Mapped[int] = mapped_column(Integer, default=0)
@@ -103,6 +111,15 @@ class PaymentTransaction(Base):
     )
     station = relationship("WashStation")
     car_wash = relationship("CarWash")
+    provider_account = relationship("PaymentProviderAccount")
+
+
+@event.listens_for(PaymentTransaction, "before_update")
+def prevent_provider_account_rebinding(
+    _mapper: object, _connection: object, target: PaymentTransaction
+) -> None:
+    if inspect(target).attrs.provider_account_id.history.has_changes():
+        raise ValueError("Payment provider account binding is immutable")
 
 
 class RefundStatus(StrEnum):

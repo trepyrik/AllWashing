@@ -13,6 +13,7 @@ from app.modules.car_washes.models import (
     WashStation,
 )
 from app.modules.equipment.models import EquipmentCommand
+from app.modules.payment_accounts.models import PaymentProviderAccount
 from app.modules.payments.models import PaymentEvent, PaymentTransaction, Refund
 from app.modules.reservations.models import StationReservation
 from app.modules.users.models import User
@@ -25,6 +26,7 @@ __all__ = [
     "CompanyUser",
     "EquipmentCommand",
     "PaymentEvent",
+    "PaymentProviderAccount",
     "PaymentTransaction",
     "Refund",
     "StationQrCode",

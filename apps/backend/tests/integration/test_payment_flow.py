@@ -30,6 +30,12 @@ from app.modules.car_washes.models import (
 )
 from app.modules.equipment.models import EquipmentCommand, EquipmentCommandStatus
 from app.modules.equipment.processor import process_available_commands
+from app.modules.payment_accounts.models import (
+    PaymentProviderAccount,
+    PaymentProviderAccountMode,
+    PaymentProviderAccountStatus,
+)
+from app.modules.payment_accounts.service import make_default_account
 from app.modules.payments.models import PaymentEvent, PaymentStatus, PaymentTransaction
 from app.modules.payments.schemas import PaymentCreate
 from app.modules.payments.service import create_payment, get_payment
@@ -49,6 +55,7 @@ class Domain:
     station: WashStation
     tariff: TariffVersion
     qr: StationQrCode
+    account: PaymentProviderAccount
     users: list[User]
 
 
@@ -84,6 +91,17 @@ async def make_domain(*, user_count: int = 2) -> Domain:
         wash.stations = [station]
         db.add(wash)
         await db.flush()
+        account = PaymentProviderAccount(
+            company_id=company.id,
+            provider="fake",
+            provider_mode=PaymentProviderAccountMode.SANDBOX,
+            external_merchant_id=f"test_merchant_{uuid4()}",
+            credential_reference="fake/test",
+            status=PaymentProviderAccountStatus.ACTIVE,
+            is_default=True,
+            activated_at=datetime.now(UTC),
+        )
+        db.add(account)
         program = WashProgram(car_wash_id=wash.id, code="WATER", name="Water")
         db.add(program)
         await db.flush()
@@ -103,9 +121,9 @@ async def make_domain(*, user_count: int = 2) -> Domain:
         ]
         db.add_all([qr, *users])
         await db.commit()
-        for item in [company, wash, station, tariff, qr, *users]:
+        for item in [company, wash, station, tariff, qr, account, *users]:
             await db.refresh(item)
-        return Domain(company, wash, station, tariff, qr, users)
+        return Domain(company, wash, station, tariff, qr, account, users)
 
 
 async def authorize(
@@ -141,7 +159,61 @@ async def reserve_and_pay(domain: Domain, *, user_index: int = 0):
         )
         payment = await db.get(PaymentTransaction, payment_response.payment_id)
         assert payment is not None
+        assert payment.provider_account_id == domain.account.id
+        assert payment.provider_merchant_id == domain.account.external_merchant_id
         return reservation, payment
+
+
+@pytest.mark.asyncio
+async def test_payment_binding_is_immutable_and_survives_default_change() -> None:
+    domain = await make_domain(user_count=1)
+    _, payment = await reserve_and_pay(domain)
+    replacement_id = uuid4()
+    async with SessionFactory() as db:
+        replacement = PaymentProviderAccount(
+            id=replacement_id,
+            company_id=domain.company.id,
+            provider="fake",
+            provider_mode=PaymentProviderAccountMode.SANDBOX,
+            external_merchant_id=f"replacement_{uuid4()}",
+            credential_reference="fake/test",
+            status=PaymentProviderAccountStatus.ACTIVE,
+            is_default=False,
+            activated_at=datetime.now(UTC),
+        )
+        db.add(replacement)
+        await db.commit()
+        await make_default_account(db, account_id=replacement.id, actor_user_id=domain.users[0].id)
+        await db.commit()
+        stored = await db.get(PaymentTransaction, payment.id)
+        assert stored is not None
+        assert stored.provider_account_id == domain.account.id
+
+        stored.provider_account_id = replacement.id
+        with pytest.raises(ValueError, match="binding is immutable"):
+            await db.flush()
+        await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_webhook_merchant_mismatch_moves_payment_to_manual_review() -> None:
+    domain = await make_domain(user_count=1)
+    _, payment = await reserve_and_pay(domain)
+    payload = {
+        "event_id": str(uuid4()),
+        "provider_payment_id": payment.provider_payment_id,
+        "event_type": "authorization.succeeded",
+        "amount_minor": payment.card_amount_minor,
+        "currency": payment.currency,
+        "provider_account_id": "different_merchant",
+    }
+    raw, signature = sign_fake_webhook(payload)
+    async with SessionFactory() as db:
+        await process_webhook(db, provider=FakePaymentProvider(), raw_body=raw, signature=signature)
+        stored = await db.get(PaymentTransaction, payment.id)
+        assert stored is not None
+        assert stored.status == PaymentStatus.MANUAL_REVIEW
+        assert stored.failure_code == "webhook_account_mismatch"
 
 
 @pytest.mark.asyncio

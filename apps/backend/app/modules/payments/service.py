@@ -10,9 +10,16 @@ from app.core.correlation import current_or_create_request_id
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.integrations.payment_provider.base import PaymentProvider
 from app.integrations.payment_provider.errors import ProviderError, to_safe_domain_error
+from app.integrations.payment_provider.factory import get_payment_provider_for_account
 from app.modules.audit.service import add_audit
 from app.modules.car_washes.models import StationStatus
 from app.modules.car_washes.schemas import CarWashResponse, StationResponse
+from app.modules.payment_accounts.credentials import (
+    PaymentCredentialResolver,
+    get_payment_credential_resolver,
+)
+from app.modules.payment_accounts.errors import PaymentAccountEnvironmentMismatch
+from app.modules.payment_accounts.resolver import PaymentAccountResolver
 from app.modules.payments import repository
 from app.modules.payments.models import PaymentStatus, PaymentTransaction
 from app.modules.payments.schemas import PaymentCreate, PaymentResponse
@@ -59,7 +66,8 @@ async def create_payment(
     user: User,
     payload: PaymentCreate,
     idempotency_key: str,
-    provider: PaymentProvider,
+    provider: PaymentProvider | None = None,
+    credential_resolver: PaymentCredentialResolver | None = None,
 ) -> PaymentResponse:
     request_hash = payload_hash(payload)
     request_id = current_or_create_request_id()
@@ -101,6 +109,19 @@ async def create_payment(
         wash = station.car_wash
         if wash.company_id is None:
             raise ConflictError("company_unavailable", "Car wash company is unavailable")
+        account = await PaymentAccountResolver(db).resolve_for_station(
+            station.id,
+            expected_company_id=wash.company_id,
+            lock=True,
+        )
+        credentials = credential_resolver or get_payment_credential_resolver()
+        if provider is None:
+            selected_provider = await get_payment_provider_for_account(account, credentials)
+        else:
+            if provider.name != account.provider:
+                raise PaymentAccountEnvironmentMismatch()
+            await credentials.resolve(account.credential_reference)
+            selected_provider = provider
         payment = PaymentTransaction(
             user_id=user.id,
             company_id=wash.company_id,
@@ -108,7 +129,9 @@ async def create_payment(
             station_id=station.id,
             reservation_id=reservation.id,
             tariff_version_id=reservation.tariff_version_id,
-            provider=provider.name,
+            provider=account.provider,
+            provider_account_id=account.id,
+            provider_merchant_id=account.external_merchant_id,
             amount_minor=payload.amount_minor,
             bonus_amount_minor=payload.bonus_amount_minor,
             card_amount_minor=payload.amount_minor - payload.bonus_amount_minor,
@@ -131,7 +154,7 @@ async def create_payment(
             db=db,
         )
         try:
-            authorization = await provider.create_authorization(
+            authorization = await selected_provider.create_authorization(
                 payment_id=str(payment.id),
                 amount_minor=payment.card_amount_minor,
                 currency=payment.currency,
@@ -173,7 +196,6 @@ async def create_payment(
             )
         else:
             payment.provider_payment_id = authorization.provider_payment_id
-            payment.provider_account_id = authorization.provider_account_id
             payment.checkout_url = authorization.checkout_url
             PaymentStateMachine.transition(
                 payment,

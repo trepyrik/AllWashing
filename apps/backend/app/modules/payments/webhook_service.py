@@ -11,6 +11,8 @@ from app.core.errors import DomainError
 from app.integrations.payment_provider.base import PaymentProvider
 from app.integrations.payment_provider.sensitive_data import sanitize_payment_data_for_storage
 from app.modules.audit.service import add_audit
+from app.modules.payment_accounts.models import PaymentProviderAccount
+from app.modules.payment_accounts.resolver import validate_webhook_merchant_identity
 from app.modules.payments.models import (
     PaymentEvent,
     PaymentEventProcessingStatus,
@@ -130,11 +132,18 @@ async def process_webhook(
                         mismatch = "webhook_amount_mismatch"
                     elif verified.currency != payment.currency:
                         mismatch = "webhook_currency_mismatch"
-                    elif (
-                        payment.provider_account_id
-                        and verified.provider_account_id != payment.provider_account_id
-                    ):
-                        mismatch = "webhook_account_mismatch"
+                    elif payment.provider != provider.name:
+                        mismatch = "webhook_provider_mismatch"
+                    elif verified.provider_account_id is not None:
+                        account = (
+                            await db.get(PaymentProviderAccount, payment.provider_account_id)
+                            if payment.provider_account_id is not None
+                            else None
+                        )
+                        if account is None or not validate_webhook_merchant_identity(
+                            account, verified.provider_account_id
+                        ):
+                            mismatch = "webhook_account_mismatch"
                     if mismatch:
                         PaymentStateMachine.transition(
                             payment,
