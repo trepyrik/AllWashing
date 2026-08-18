@@ -5,11 +5,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.correlation import current_or_create_request_id
 from app.integrations.equipment.base import EquipmentProvider
 from app.integrations.payment_provider.base import PaymentProvider
+from app.integrations.payment_provider.errors import ProviderError
 from app.modules.audit.service import add_audit
 from app.modules.car_washes.models import StationStatus, WashStation
 from app.modules.equipment.models import EquipmentCommand, EquipmentCommandStatus
+from app.modules.payments.invariants import validate_capture_amount
 from app.modules.payments.models import PaymentStatus, PaymentTransaction
 from app.modules.payments.state_machine import PaymentStateMachine
 from app.modules.wash_sessions.models import WashSession, WashSessionStatus
@@ -34,9 +37,30 @@ async def _cancel_authorization(
         failure_code=reason,
         failure_message="Equipment could not be started",
     )
-    result = await payment_provider.void_authorization(
-        provider_payment_id=payment.provider_payment_id or ""
-    )
+    request_id = current_or_create_request_id()
+    try:
+        result = await payment_provider.void_authorization(
+            provider_payment_id=payment.provider_payment_id or "",
+            request_id=request_id,
+        )
+    except ProviderError as exc:
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus.CANCEL_PENDING,
+            new_status=PaymentStatus.MANUAL_REVIEW,
+            db=db,
+            failure_code=("provider_state_ambiguous" if exc.ambiguous else exc.code),
+            failure_message="Cancellation requires support review",
+        )
+        logger.warning(
+            "payment_authorization_void_provider_error",
+            request_id=request_id,
+            payment_id=str(payment.id),
+            provider_payment_id=payment.provider_payment_id,
+            provider_request_id=exc.provider_request_id,
+            provider_error=exc.code,
+        )
+        return
     if result.success:
         PaymentStateMachine.transition(
             payment,
@@ -117,33 +141,38 @@ async def process_next_command(
                 new_status=PaymentStatus.CAPTURE_PENDING,
                 db=db,
             )
-            capture = await payment_provider.capture(
-                provider_payment_id=payment.provider_payment_id or "",
-                amount_minor=payment.card_amount_minor,
+            validate_capture_amount(
+                authorized_amount_minor=payment.card_amount_minor,
+                capture_amount_minor=payment.card_amount_minor,
             )
-            if capture.success:
-                PaymentStateMachine.transition(
-                    payment,
-                    expected_status=PaymentStatus.CAPTURE_PENDING,
-                    new_status=PaymentStatus.PAID,
-                    db=db,
+            request_id = current_or_create_request_id()
+            try:
+                capture = await payment_provider.capture(
+                    provider_payment_id=payment.provider_payment_id or "",
+                    amount_minor=payment.card_amount_minor,
+                    request_id=request_id,
                 )
-            else:
+            except ProviderError as exc:
                 PaymentStateMachine.transition(
                     payment,
                     expected_status=PaymentStatus.CAPTURE_PENDING,
                     new_status=PaymentStatus.MANUAL_REVIEW,
                     db=db,
-                    failure_code="capture_failed_after_start",
+                    failure_code=("provider_state_ambiguous" if exc.ambiguous else exc.code),
                     failure_message="Payment capture requires support review",
                 )
                 logger.error(
-                    "payment_capture_failed_after_equipment_start",
+                    "payment_capture_provider_error_after_equipment_start",
+                    request_id=request_id,
                     payment_id=str(payment.id),
+                    provider_payment_id=payment.provider_payment_id,
+                    provider_request_id=exc.provider_request_id,
+                    provider_error=exc.code,
                     wash_session_id=str(session.id),
-                    command_id=str(command.id),
                     station_id=str(command.station_id),
                 )
+            else:
+                _apply_capture_result(db, payment, session, command, capture.success)
             add_audit(
                 db,
                 event_type="equipment_command_executed",
@@ -172,6 +201,39 @@ async def process_next_command(
                 db, payment, session, payment_provider, reason=result.code or "equipment_failed"
             )
     return True
+
+
+def _apply_capture_result(
+    db: AsyncSession,
+    payment: PaymentTransaction,
+    session: WashSession,
+    command: EquipmentCommand,
+    success: bool,
+) -> None:
+    if success:
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus.CAPTURE_PENDING,
+            new_status=PaymentStatus.PAID,
+            db=db,
+        )
+    else:
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus.CAPTURE_PENDING,
+            new_status=PaymentStatus.MANUAL_REVIEW,
+            db=db,
+            failure_code="capture_failed_after_start",
+            failure_message="Payment capture requires support review",
+        )
+        logger.error(
+            "payment_capture_failed_after_equipment_start",
+            payment_id=str(payment.id),
+            provider_payment_id=payment.provider_payment_id,
+            wash_session_id=str(session.id),
+            command_id=str(command.id),
+            station_id=str(command.station_id),
+        )
 
 
 async def process_available_commands(

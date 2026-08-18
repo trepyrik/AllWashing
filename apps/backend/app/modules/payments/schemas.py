@@ -7,6 +7,8 @@ from app.modules.car_washes.schemas import CarWashResponse, StationResponse
 
 
 class PaymentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     reservation_id: UUID
     amount_minor: int = Field(ge=1, le=1_000_000)
     bonus_amount_minor: int = Field(default=0, ge=0, le=1_000_000)

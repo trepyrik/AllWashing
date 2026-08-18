@@ -7,6 +7,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.secrets import application_secret
 from app.core.security import create_token, decode_token
 from app.modules.auth.schemas import TokenPair
 from app.modules.users.repository import get_or_create_user
@@ -25,7 +26,7 @@ def normalize_phone(raw_phone: str) -> str:
 
 
 def _otp_hash(phone: str, code: str) -> str:
-    secret = get_settings().secret_key
+    secret = application_secret()
     return hashlib.sha256(f"{secret}:{phone}:{code}".encode()).hexdigest()
 
 

@@ -6,6 +6,7 @@ import jwt
 from fastapi import HTTPException, status
 
 from app.core.config import get_settings
+from app.core.secrets import application_secret
 
 TokenType = Literal["access", "refresh"]
 ALGORITHM = "HS256"
@@ -26,12 +27,12 @@ def create_token(*, subject: UUID, token_type: TokenType) -> str:
         "exp": expires,
         "jti": str(uuid4()),
     }
-    return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
+    return jwt.encode(payload, application_secret(settings), algorithm=ALGORITHM)
 
 
 def decode_token(token: str, *, expected_type: TokenType) -> UUID:
     try:
-        payload = jwt.decode(token, get_settings().secret_key, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, application_secret(), algorithms=[ALGORITHM])
         if payload.get("type") != expected_type:
             raise ValueError("unexpected token type")
         return UUID(str(payload["sub"]))

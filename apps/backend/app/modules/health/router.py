@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from app.core.database import SessionFactory
 from app.core.redis_client import get_redis
+from app.integrations.payment_provider.factory import payment_configuration_readiness
 
 router = APIRouter(tags=["health"])
 
@@ -16,6 +17,12 @@ async def health() -> dict[str, str]:
 
 @router.get("/ready")
 async def ready() -> dict[str, str]:
+    payment_ready, payment_error = payment_configuration_readiness()
+    if not payment_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=payment_error,
+        )
     try:
         async with asyncio.timeout(3):
             async with SessionFactory() as session:
@@ -26,4 +33,9 @@ async def ready() -> dict[str, str]:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Dependencies are unavailable",
         ) from exc
-    return {"status": "ready", "database": "ok", "redis": "ok"}
+    return {
+        "status": "ready",
+        "database": "ok",
+        "redis": "ok",
+        "payment_provider": "configured",
+    }

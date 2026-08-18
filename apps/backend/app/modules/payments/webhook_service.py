@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import DomainError
 from app.integrations.payment_provider.base import PaymentProvider
+from app.integrations.payment_provider.sensitive_data import sanitize_payment_data_for_storage
 from app.modules.audit.service import add_audit
 from app.modules.payments.models import (
     PaymentEvent,
@@ -60,10 +61,17 @@ async def process_webhook(
     raw_payload, event_id, provider_payment_id, event_type = _untrusted_metadata(raw_body)
     verification_error: DomainError | None = None
     try:
-        verified = provider.parse_and_verify_webhook(raw_body, signature)
+        verified = provider.verify_and_parse_webhook(raw_body, signature)
     except DomainError as exc:
         verified = None
         verification_error = exc
+
+    if verified is not None:
+        event_id = verified.provider_event_id
+        provider_payment_id = verified.provider_payment_id
+        event_type = verified.event_type
+
+    stored_payload = cast(dict[str, Any], sanitize_payment_data_for_storage(raw_payload))
 
     try:
         async with db.begin():
@@ -75,10 +83,17 @@ async def process_webhook(
                 provider_payment_id=provider_payment_id,
                 event_type=event_type,
                 signature_valid=verified is not None,
-                raw_payload=raw_payload,
+                raw_payload=stored_payload,
             )
             db.add(event)
             await db.flush()
+            logger.info(
+                "payment_webhook_received",
+                provider=provider.name,
+                provider_event_id=event_id,
+                provider_payment_id=provider_payment_id,
+                signature_valid=verified is not None,
+            )
             add_audit(
                 db,
                 event_type="webhook_received",

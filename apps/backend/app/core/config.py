@@ -1,7 +1,20 @@
+from enum import StrEnum
 from functools import lru_cache
 
-from pydantic import Field, model_validator
+from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AppEnvironment(StrEnum):
+    DEVELOPMENT = "development"
+    TEST = "test"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+
+class PaymentProviderMode(StrEnum):
+    SANDBOX = "sandbox"
+    PRODUCTION = "production"
 
 
 class Settings(BaseSettings):
@@ -12,8 +25,11 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "AllWashing API"
-    env: str = "development"
-    secret_key: str = Field(min_length=32)
+    env: AppEnvironment = Field(
+        default=AppEnvironment.DEVELOPMENT,
+        validation_alias=AliasChoices("APP_ENV", "BACKEND_APP_ENV", "BACKEND_ENV", "env"),
+    )
+    secret_key: SecretStr = Field(repr=False, exclude=True)
     database_url: str = "postgresql+asyncpg://allwashing:change-me@localhost:5432/allwashing"
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:5173,http://localhost:8080"
@@ -21,23 +37,96 @@ class Settings(BaseSettings):
     access_token_minutes: int = 15
     refresh_token_days: int = 30
     station_reservation_ttl_seconds: int = Field(default=120, ge=10, le=3600)
+
     payment_provider: str = "fake"
+    payment_provider_mode: PaymentProviderMode = PaymentProviderMode.SANDBOX
+    payment_return_base_url: AnyHttpUrl | None = None
+    payment_webhook_base_url: AnyHttpUrl | None = None
+    payment_http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    payment_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
+    payment_max_retries: int = Field(default=2, ge=0, le=5)
+    payment_reconciliation_enabled: bool = True
     allow_fake_payment_provider: bool = True
     payment_checkout_ttl_seconds: int = Field(default=600, ge=30, le=86_400)
-    fake_payment_webhook_secret: str = "development-only-fake-webhook-secret"
+    payment_provider_api_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    payment_provider_webhook_secret: SecretStr | None = Field(
+        default=None, repr=False, exclude=True
+    )
+    fake_payment_webhook_secret: SecretStr | None = Field(default=None, repr=False, exclude=True)
+
     equipment_provider: str = "fake"
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
     equipment_command_max_attempts: int = Field(default=3, ge=1, le=20)
 
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value()) < 32:
+            raise ValueError("Secret key must contain at least 32 characters")
+        return value
+
+    @field_validator("payment_provider")
+    @classmethod
+    def normalize_payment_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("Payment provider must be configured")
+        return normalized
+
     @model_validator(mode="after")
-    def reject_fake_provider_in_production(self) -> "Settings":
-        if self.is_production and (
-            self.payment_provider.lower() == "fake" or self.allow_fake_payment_provider
-        ):
-            raise ValueError("FakePaymentProvider is forbidden in production")
-        if self.payment_provider.lower() == "fake" and not self.allow_fake_payment_provider:
-            raise ValueError("FakePaymentProvider must be explicitly enabled")
+    def validate_payment_security_configuration(self) -> "Settings":
+        is_fake = self.payment_provider == "fake"
+
+        if self.is_production:
+            if is_fake or self.allow_fake_payment_provider:
+                raise ValueError("FakePaymentProvider is forbidden in production")
+            if self.payment_provider_mode != PaymentProviderMode.PRODUCTION:
+                raise ValueError("Sandbox payment provider mode is forbidden in production")
+            self._require_https_callback(self.payment_return_base_url, "return")
+            self._require_https_callback(self.payment_webhook_base_url, "webhook")
+
+        if self.is_test and self.payment_provider_mode == PaymentProviderMode.PRODUCTION:
+            raise ValueError("Production payment provider mode is forbidden in test")
+
+        if is_fake:
+            if not self.allow_fake_payment_provider:
+                raise ValueError("FakePaymentProvider must be explicitly enabled")
+            if self.payment_provider_mode != PaymentProviderMode.SANDBOX:
+                raise ValueError("FakePaymentProvider supports sandbox mode only")
+            if (
+                self.fake_payment_webhook_secret is None
+                or not self.fake_payment_webhook_secret.get_secret_value()
+            ):
+                raise ValueError("Fake payment webhook secret must be configured")
+        else:
+            missing: list[str] = []
+            if self.payment_return_base_url is None:
+                missing.append("PAYMENT_RETURN_BASE_URL")
+            if self.payment_webhook_base_url is None:
+                missing.append("PAYMENT_WEBHOOK_BASE_URL")
+            if (
+                self.payment_provider_api_key is None
+                or not self.payment_provider_api_key.get_secret_value()
+            ):
+                missing.append("PAYMENT_PROVIDER_API_KEY")
+            if (
+                self.payment_provider_webhook_secret is None
+                or not self.payment_provider_webhook_secret.get_secret_value()
+            ):
+                missing.append("PAYMENT_PROVIDER_WEBHOOK_SECRET")
+            if missing:
+                raise ValueError("Missing mandatory payment configuration: " + ", ".join(missing))
         return self
+
+    @staticmethod
+    def _require_https_callback(url: AnyHttpUrl | None, kind: str) -> None:
+        if url is None or url.scheme != "https":
+            raise ValueError(f"Production payment {kind} URL must use HTTPS")
+
+    @property
+    def app_env(self) -> AppEnvironment:
+        """Canonical application environment name used by payment integrations."""
+        return self.env
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -45,7 +134,11 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
-        return self.env.lower() == "production"
+        return self.env == AppEnvironment.PRODUCTION
+
+    @property
+    def is_test(self) -> bool:
+        return self.env == AppEnvironment.TEST
 
 
 @lru_cache

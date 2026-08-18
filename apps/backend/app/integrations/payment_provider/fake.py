@@ -3,12 +3,16 @@ import hmac
 import json
 from typing import Any
 
-from app.core.config import get_settings
 from app.core.errors import DomainError
+from app.core.secrets import fake_payment_webhook_secret
 from app.integrations.payment_provider.base import (
-    ProviderCheckout,
-    ProviderResult,
-    VerifiedWebhook,
+    AuthorizationResult,
+    CaptureResult,
+    ProviderPaymentState,
+    ProviderPaymentStatus,
+    RefundResult,
+    VerifiedWebhookEvent,
+    VoidResult,
 )
 
 
@@ -19,31 +23,55 @@ class FakePaymentProvider:
         self.capture_succeeds = capture_succeeds
 
     async def create_authorization(
-        self, *, payment_id: str, amount_minor: int, currency: str
-    ) -> ProviderCheckout:
+        self, *, payment_id: str, amount_minor: int, currency: str, request_id: str
+    ) -> AuthorizationResult:
         provider_id = f"fake_{payment_id}"
-        return ProviderCheckout(
+        return AuthorizationResult(
             provider_payment_id=provider_id,
             checkout_url=f"/api/v1/dev/fake-payments/{payment_id}/authorize",
+            provider_request_id=f"fake-request-{request_id}",
         )
 
-    async def capture(self, *, provider_payment_id: str, amount_minor: int) -> ProviderResult:
+    async def capture(
+        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+    ) -> CaptureResult:
         if self.capture_succeeds:
-            return ProviderResult(success=True)
-        return ProviderResult(success=False, code="capture_failed", message="Fake capture failed")
+            return CaptureResult(
+                success=True,
+                captured_amount_minor=amount_minor,
+                provider_request_id=f"fake-request-{request_id}",
+            )
+        return CaptureResult(
+            success=False,
+            code="capture_failed",
+            message="Fake capture failed",
+            provider_request_id=f"fake-request-{request_id}",
+        )
 
-    async def void_authorization(self, *, provider_payment_id: str) -> ProviderResult:
-        return ProviderResult(success=True)
+    async def void_authorization(self, *, provider_payment_id: str, request_id: str) -> VoidResult:
+        return VoidResult(success=True, provider_request_id=f"fake-request-{request_id}")
 
-    async def refund(self, *, provider_payment_id: str, amount_minor: int) -> ProviderResult:
-        return ProviderResult(success=True)
+    async def refund(
+        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+    ) -> RefundResult:
+        return RefundResult(
+            success=True,
+            provider_request_id=f"fake-request-{request_id}",
+            provider_refund_id=f"fake-refund-{provider_payment_id}",
+        )
 
-    async def get_status(self, *, provider_payment_id: str) -> str:
-        return "AUTHORIZED"
+    async def get_payment_status(
+        self, *, provider_payment_id: str, request_id: str
+    ) -> ProviderPaymentStatus:
+        return ProviderPaymentStatus(
+            status=ProviderPaymentState.AUTHORIZED,
+            provider_payment_id=provider_payment_id,
+            provider_request_id=f"fake-request-{request_id}",
+        )
 
-    def parse_and_verify_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhook:
+    def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent:
         expected = hmac.new(
-            get_settings().fake_payment_webhook_secret.encode(), raw_body, hashlib.sha256
+            fake_payment_webhook_secret().encode(), raw_body, hashlib.sha256
         ).hexdigest()
         if not hmac.compare_digest(expected, signature):
             raise DomainError(
@@ -51,7 +79,7 @@ class FakePaymentProvider:
             )
         try:
             payload: dict[str, Any] = json.loads(raw_body)
-            return VerifiedWebhook(
+            return VerifiedWebhookEvent(
                 provider_event_id=str(payload["event_id"]),
                 provider_payment_id=str(payload["provider_payment_id"]),
                 event_type=str(payload["event_type"]),
@@ -68,7 +96,5 @@ class FakePaymentProvider:
 
 def sign_fake_webhook(payload: dict[str, Any]) -> tuple[bytes, str]:
     body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    signature = hmac.new(
-        get_settings().fake_payment_webhook_secret.encode(), body, hashlib.sha256
-    ).hexdigest()
+    signature = hmac.new(fake_payment_webhook_secret().encode(), body, hashlib.sha256).hexdigest()
     return body, signature

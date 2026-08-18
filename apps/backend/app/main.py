@@ -6,11 +6,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import Response
 
 from app.core.config import get_settings
+from app.core.correlation import normalize_or_create_request_id, reset_request_id, set_request_id
 from app.core.database import engine
 from app.core.errors import DomainError
+from app.core.logging import configure_logging
 from app.core.redis_client import get_redis
+from app.integrations.payment_provider.factory import ensure_payment_startup_ready
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
 from app.modules.health.router import router as health_router
@@ -22,13 +27,30 @@ from app.modules.reservations.router import router as reservations_router
 from app.modules.users.router import router as users_router
 from app.modules.wash_sessions.router import router as wash_sessions_router
 
+configure_logging()
 logger = structlog.get_logger()
 settings = get_settings()
 
 
+class RequestCorrelationMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        request_id = normalize_or_create_request_id(request.headers.get("X-Request-ID"))
+        token = set_request_id(request_id)
+        structlog.contextvars.clear_contextvars()
+        structlog.contextvars.bind_contextvars(request_id=request_id)
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            structlog.contextvars.clear_contextvars()
+            reset_request_id(token)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    logger.info("application_started", environment=settings.env)
+    ensure_payment_startup_ready(settings)
+    logger.info("application_started", environment=settings.env.value)
     yield
     await get_redis().aclose()
     await engine.dispose()
@@ -40,6 +62,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+app.add_middleware(RequestCorrelationMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

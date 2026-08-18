@@ -1,23 +1,66 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Protocol
 
 
 @dataclass(frozen=True)
-class ProviderCheckout:
+class AuthorizationResult:
     provider_payment_id: str
     checkout_url: str | None
+    provider_request_id: str | None = None
+    provider_account_id: str | None = None
 
 
 @dataclass(frozen=True)
-class ProviderResult:
+class CaptureResult:
     success: bool
     retryable: bool = False
     code: str | None = None
     message: str | None = None
+    provider_request_id: str | None = None
+    captured_amount_minor: int | None = None
 
 
 @dataclass(frozen=True)
-class VerifiedWebhook:
+class VoidResult:
+    success: bool
+    retryable: bool = False
+    code: str | None = None
+    message: str | None = None
+    provider_request_id: str | None = None
+
+
+@dataclass(frozen=True)
+class RefundResult:
+    success: bool
+    retryable: bool = False
+    code: str | None = None
+    message: str | None = None
+    provider_request_id: str | None = None
+    provider_refund_id: str | None = None
+
+
+class ProviderPaymentState(StrEnum):
+    PENDING = "PENDING"
+    CUSTOMER_ACTION_REQUIRED = "CUSTOMER_ACTION_REQUIRED"
+    AUTHORIZED = "AUTHORIZED"
+    CAPTURED = "CAPTURED"
+    VOIDED = "VOIDED"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class ProviderPaymentStatus:
+    status: ProviderPaymentState
+    provider_payment_id: str
+    amount_minor: int | None = None
+    currency: str | None = None
+    provider_request_id: str | None = None
+
+
+@dataclass(frozen=True)
+class VerifiedWebhookEvent:
     provider_event_id: str
     provider_payment_id: str
     event_type: str
@@ -31,15 +74,23 @@ class PaymentProvider(Protocol):
     name: str
 
     async def create_authorization(
-        self, *, payment_id: str, amount_minor: int, currency: str
-    ) -> ProviderCheckout: ...
+        self, *, payment_id: str, amount_minor: int, currency: str, request_id: str
+    ) -> AuthorizationResult: ...
 
-    async def capture(self, *, provider_payment_id: str, amount_minor: int) -> ProviderResult: ...
+    async def capture(
+        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+    ) -> CaptureResult: ...
 
-    async def void_authorization(self, *, provider_payment_id: str) -> ProviderResult: ...
+    async def void_authorization(
+        self, *, provider_payment_id: str, request_id: str
+    ) -> VoidResult: ...
 
-    async def refund(self, *, provider_payment_id: str, amount_minor: int) -> ProviderResult: ...
+    async def refund(
+        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+    ) -> RefundResult: ...
 
-    async def get_status(self, *, provider_payment_id: str) -> str: ...
+    async def get_payment_status(
+        self, *, provider_payment_id: str, request_id: str
+    ) -> ProviderPaymentStatus: ...
 
-    def parse_and_verify_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhook: ...
+    def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent: ...

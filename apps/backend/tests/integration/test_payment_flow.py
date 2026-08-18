@@ -9,8 +9,10 @@ from sqlalchemy import func, select
 
 from app.core.database import SessionFactory
 from app.core.dependencies import get_current_user
-from app.core.errors import ConflictError, ForbiddenError
+from app.core.errors import ConflictError, DomainError, ForbiddenError
 from app.integrations.equipment.fake import FakeEquipmentProvider
+from app.integrations.payment_provider.base import AuthorizationResult
+from app.integrations.payment_provider.errors import ProviderTimeoutError
 from app.integrations.payment_provider.fake import FakePaymentProvider, sign_fake_webhook
 from app.main import app
 from app.modules.car_washes.models import (
@@ -48,6 +50,13 @@ class Domain:
     tariff: TariffVersion
     qr: StationQrCode
     users: list[User]
+
+
+class TimeoutAuthorizationProvider(FakePaymentProvider):
+    async def create_authorization(
+        self, *, payment_id: str, amount_minor: int, currency: str, request_id: str
+    ) -> AuthorizationResult:
+        raise ProviderTimeoutError(provider_request_id="provider-request-timeout")
 
 
 async def make_domain(*, user_count: int = 2) -> Domain:
@@ -258,6 +267,65 @@ async def test_duplicate_webhook_once_and_invalid_amount_manual_review() -> None
                 select(func.count(WashSession.id)).where(
                     WashSession.payment_id == invalid_payment.id
                 )
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_provider_timeout_is_ambiguous_and_does_not_mark_payment_failed() -> None:
+    domain = await make_domain(user_count=1)
+    user = domain.users[0]
+    async with SessionFactory() as db:
+        reservation = await create_reservation(db, station_id=domain.station.id, user_id=user.id)
+        with pytest.raises(DomainError) as error:
+            await create_payment(
+                db,
+                user=user,
+                payload=PaymentCreate(
+                    reservation_id=reservation.reservation_id,
+                    amount_minor=1000,
+                    payment_method="card",
+                ),
+                idempotency_key=f"timeout-{uuid4()}",
+                provider=TimeoutAuthorizationProvider(),
+            )
+        assert error.value.status_code == 503
+        stored = await db.scalar(
+            select(PaymentTransaction).where(
+                PaymentTransaction.reservation_id == reservation.reservation_id
+            )
+        )
+        assert stored is not None
+        assert stored.status == PaymentStatus.MANUAL_REVIEW
+        assert stored.failure_code == "provider_state_ambiguous"
+
+
+@pytest.mark.asyncio
+async def test_unverified_webhook_cannot_start_equipment() -> None:
+    domain = await make_domain(user_count=1)
+    _, payment = await reserve_and_pay(domain)
+    payload = {
+        "event_id": str(uuid4()),
+        "provider_payment_id": payment.provider_payment_id,
+        "event_type": "authorization.succeeded",
+        "amount_minor": payment.card_amount_minor,
+        "currency": payment.currency,
+    }
+    raw, _ = sign_fake_webhook(payload)
+    async with SessionFactory() as db:
+        with pytest.raises(DomainError, match="Invalid webhook signature"):
+            await process_webhook(
+                db,
+                provider=FakePaymentProvider(),
+                raw_body=raw,
+                signature="invalid-signature",
+            )
+        stored = await db.get(PaymentTransaction, payment.id)
+        assert stored is not None and stored.status == PaymentStatus.AUTHORIZATION_PENDING
+        assert (
+            await db.scalar(
+                select(func.count(WashSession.id)).where(WashSession.payment_id == payment.id)
             )
             == 0
         )

@@ -2,11 +2,14 @@ import hashlib
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.correlation import current_or_create_request_id
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.integrations.payment_provider.base import PaymentProvider
+from app.integrations.payment_provider.errors import ProviderError, to_safe_domain_error
 from app.modules.audit.service import add_audit
 from app.modules.car_washes.models import StationStatus
 from app.modules.car_washes.schemas import CarWashResponse, StationResponse
@@ -18,6 +21,8 @@ from app.modules.reservations.models import ReservationStatus
 from app.modules.reservations.repository import get_owned
 from app.modules.reservations.service import ALLOWED_PAYMENT_AMOUNTS_MINOR, is_expired
 from app.modules.users.models import User
+
+logger = structlog.get_logger()
 
 
 def payload_hash(payload: PaymentCreate) -> str:
@@ -57,7 +62,9 @@ async def create_payment(
     provider: PaymentProvider,
 ) -> PaymentResponse:
     request_hash = payload_hash(payload)
+    request_id = current_or_create_request_id()
     now = datetime.now(UTC)
+    provider_error: ProviderError | None = None
     async with db.begin():
         existing = await repository.get_by_idempotency(db, user_id=user.id, key=idempotency_key)
         if existing:
@@ -123,19 +130,64 @@ async def create_payment(
             new_status=PaymentStatus.CHECKOUT_PENDING,
             db=db,
         )
-        checkout = await provider.create_authorization(
-            payment_id=str(payment.id),
-            amount_minor=payment.card_amount_minor,
-            currency=payment.currency,
-        )
-        payment.provider_payment_id = checkout.provider_payment_id
-        payment.checkout_url = checkout.checkout_url
-        PaymentStateMachine.transition(
-            payment,
-            expected_status=PaymentStatus.CHECKOUT_PENDING,
-            new_status=PaymentStatus.AUTHORIZATION_PENDING,
-            db=db,
-        )
+        try:
+            authorization = await provider.create_authorization(
+                payment_id=str(payment.id),
+                amount_minor=payment.card_amount_minor,
+                currency=payment.currency,
+                request_id=request_id,
+            )
+        except ProviderError as exc:
+            provider_error = exc
+            ambiguous = exc.ambiguous
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=PaymentStatus.CHECKOUT_PENDING,
+                new_status=(PaymentStatus.MANUAL_REVIEW if ambiguous else PaymentStatus.FAILED),
+                db=db,
+                failure_code=("provider_state_ambiguous" if ambiguous else exc.code),
+                failure_message=(
+                    "Payment status requires support review" if ambiguous else exc.public_message
+                ),
+            )
+            add_audit(
+                db,
+                event_type="payment_provider_error",
+                entity_type="payment",
+                entity_id=payment.id,
+                actor_user_id=user.id,
+                data={
+                    "request_id": request_id,
+                    "provider_request_id": exc.provider_request_id,
+                    "provider_error": exc.code,
+                    "ambiguous": ambiguous,
+                },
+            )
+            logger.warning(
+                "payment_authorization_provider_error",
+                request_id=request_id,
+                payment_id=str(payment.id),
+                provider_request_id=exc.provider_request_id,
+                provider_error=exc.code,
+                ambiguous=ambiguous,
+            )
+        else:
+            payment.provider_payment_id = authorization.provider_payment_id
+            payment.provider_account_id = authorization.provider_account_id
+            payment.checkout_url = authorization.checkout_url
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=PaymentStatus.CHECKOUT_PENDING,
+                new_status=PaymentStatus.AUTHORIZATION_PENDING,
+                db=db,
+            )
+            logger.info(
+                "payment_authorization_created",
+                request_id=request_id,
+                payment_id=str(payment.id),
+                provider_payment_id=authorization.provider_payment_id,
+                provider_request_id=authorization.provider_request_id,
+            )
         reservation.status = ReservationStatus.CONSUMED
         reservation.consumed_at = now
         user.bonus_balance_minor -= payload.bonus_amount_minor
@@ -147,6 +199,8 @@ async def create_payment(
             actor_user_id=user.id,
             data={"reservation_id": str(reservation.id), "amount_minor": payment.amount_minor},
         )
+    if provider_error is not None:
+        raise to_safe_domain_error(provider_error)
     return to_response(payment)
 
 
