@@ -1,10 +1,14 @@
 import asyncio
+import base64
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
@@ -32,7 +36,11 @@ from app.modules.car_washes.models import (
     WashProgram,
     WashStation,
 )
-from app.modules.equipment.models import EquipmentCommand, EquipmentCommandStatus
+from app.modules.equipment.models import (
+    EquipmentCommand,
+    EquipmentCommandStatus,
+    EquipmentCommandType,
+)
 from app.modules.equipment.processor import process_available_commands
 from app.modules.payment_accounts.credentials import (
     BePaidCredentials,
@@ -48,6 +56,7 @@ from app.modules.payment_accounts.service import make_default_account
 from app.modules.payments.models import PaymentEvent, PaymentStatus, PaymentTransaction
 from app.modules.payments.schemas import PaymentCreate
 from app.modules.payments.service import create_payment, get_payment
+from app.modules.payments.webhook_router import get_bepaid_webhook_credential_resolver
 from app.modules.payments.webhook_service import process_webhook
 from app.modules.reservations.models import StationReservation
 from app.modules.reservations.service import create_reservation
@@ -205,8 +214,13 @@ async def test_duplicate_bepaid_payment_request_creates_one_hosted_checkout() ->
         payment_webhook_base_url="https://api.example.test/api/v1/payments/webhooks",
         bepaid_sandbox_shop_id=shop_id,
         bepaid_sandbox_secret_key="sandbox-secret",
+        bepaid_sandbox_public_key="test-only-public-key",
     )
-    credentials = BePaidCredentials(shop_id=shop_id, secret_key="sandbox-secret")
+    credentials = BePaidCredentials(
+        shop_id=shop_id,
+        secret_key="sandbox-secret",
+        webhook_public_key="test-only-public-key",
+    )
     credential_resolver = InMemoryPaymentCredentialResolver({credential_reference: credentials})
     checkout_token = f"checkout-token-{uuid4()}"
     attempts = 0
@@ -276,6 +290,474 @@ async def test_duplicate_bepaid_payment_request_creates_one_hosted_checkout() ->
                 == 0
             )
     assert attempts == 1
+
+
+@dataclass
+class BePaidWebhookContext:
+    domain: Domain
+    payment_id: UUID
+    credentials: BePaidCredentials
+    resolver: InMemoryPaymentCredentialResolver
+    private_key: rsa.RSAPrivateKey
+    transaction_uid: str
+
+
+async def make_bepaid_webhook_context() -> BePaidWebhookContext:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = (
+        private_key.public_key()
+        .public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
+    shop_id = f"sandbox-webhook-shop-{uuid4()}"
+    credential_reference = f"bepaid/sandbox/{uuid4()}"
+    domain = await make_domain(
+        user_count=1,
+        account_provider="bepaid",
+        external_merchant_id=shop_id,
+        credential_reference=credential_reference,
+    )
+    settings = Settings(
+        secret_key="test-secret-key-that-is-at-least-32-characters",
+        env="test",
+        payment_provider="bepaid",
+        payment_provider_mode="sandbox",
+        allow_fake_payment_provider=False,
+        payment_return_base_url="https://app.example.test/payments/return",
+        payment_webhook_base_url="https://api.example.test/api/v1/payments/webhooks",
+        bepaid_sandbox_shop_id=shop_id,
+        bepaid_sandbox_secret_key="sandbox-webhook-secret",
+        bepaid_sandbox_public_key=public_key,
+    )
+    credentials = BePaidCredentials(
+        shop_id=shop_id,
+        secret_key="sandbox-webhook-secret",
+        webhook_public_key=public_key,
+    )
+    resolver = InMemoryPaymentCredentialResolver({credential_reference: credentials})
+    token = f"checkout-{uuid4()}"
+
+    def checkout(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201,
+            json={
+                "checkout": {
+                    "token": token,
+                    "redirect_url": f"https://checkout.bepaid.by/v2/checkout?token={token}",
+                }
+            },
+        )
+
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(checkout)
+    ) as http_client:
+        provider = BePaidPaymentProvider(
+            account=domain.account,
+            credentials=credentials,
+            settings=settings,
+            http_client=http_client,
+        )
+        async with SessionFactory() as db:
+            reservation = await create_reservation(
+                db, station_id=domain.station.id, user_id=domain.users[0].id
+            )
+            response = await create_payment(
+                db,
+                user=domain.users[0],
+                payload=PaymentCreate(
+                    reservation_id=reservation.reservation_id,
+                    amount_minor=1000,
+                    payment_method="BANK_CARD",
+                ),
+                idempotency_key=f"bepaid-webhook-{uuid4()}",
+                provider=provider,
+                credential_resolver=resolver,
+                account_resolver=PaymentAccountResolver(db, settings),
+            )
+    return BePaidWebhookContext(
+        domain=domain,
+        payment_id=response.payment_id,
+        credentials=credentials,
+        resolver=resolver,
+        private_key=private_key,
+        transaction_uid=str(uuid4()),
+    )
+
+
+def bepaid_webhook_body(
+    context: BePaidWebhookContext,
+    *,
+    indent: int | None = None,
+    **overrides: object,
+) -> bytes:
+    transaction: dict[str, object] = {
+        "uid": context.transaction_uid,
+        "type": "authorization",
+        "status": "successful",
+        "tracking_id": str(context.payment_id),
+        "amount": 1000,
+        "currency": "BYN",
+        "test": True,
+        "credit_card": {
+            "holder": "SENSITIVE HOLDER",
+            "bin": "401200",
+            "token": "sensitive-card-token",
+        },
+        "customer": {"email": "sensitive@example.test", "device_id": "device-secret"},
+        "billing_address": {"address": "Sensitive street"},
+    }
+    transaction.update(overrides)
+    if indent is None:
+        return json.dumps({"transaction": transaction}, separators=(",", ":")).encode()
+    return json.dumps({"transaction": transaction}, indent=indent).encode()
+
+
+def bepaid_signature(private_key: rsa.RSAPrivateKey, raw_body: bytes) -> str:
+    return base64.b64encode(private_key.sign(raw_body, padding.PKCS1v15(), hashes.SHA256())).decode(
+        "ascii"
+    )
+
+
+async def post_bepaid_webhook(
+    context: BePaidWebhookContext,
+    raw_body: bytes,
+    *,
+    credentials: BePaidCredentials | None = None,
+    resolver: InMemoryPaymentCredentialResolver | None = None,
+    private_key: rsa.RSAPrivateKey | None = None,
+    secret: str | None = None,
+    signature: str | None = None,
+    include_signature: bool = True,
+    include_authorization: bool = True,
+) -> httpx.Response:
+    selected_credentials = credentials or context.credentials
+    selected_resolver = resolver or context.resolver
+    selected_private_key = private_key or context.private_key
+    basic = base64.b64encode(
+        (
+            f"{selected_credentials.shop_id}:"
+            f"{secret or selected_credentials.secret_key.get_secret_value()}"
+        ).encode()
+    ).decode()
+    headers = {"Content-Type": "application/json"}
+    if include_authorization:
+        headers["Authorization"] = f"Basic {basic}"
+    if include_signature:
+        headers["Content-Signature"] = signature or bepaid_signature(selected_private_key, raw_body)
+    app.dependency_overrides[get_bepaid_webhook_credential_resolver] = lambda: selected_resolver
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post(
+                "/api/v1/payments/webhooks/bepaid", content=raw_body, headers=headers
+            )
+    finally:
+        app.dependency_overrides.pop(get_bepaid_webhook_credential_resolver, None)
+
+
+@pytest.mark.asyncio
+async def test_trusted_bepaid_authorization_is_idempotent_and_sanitized(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context = await make_bepaid_webhook_context()
+    raw_body = bepaid_webhook_body(context)
+
+    responses = [await post_bepaid_webhook(context, raw_body) for _ in range(10)]
+
+    assert all(response.status_code == 200 for response in responses)
+    assert responses[0].json()["duplicate"] is False
+    assert all(response.json()["duplicate"] is True for response in responses[1:])
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        assert payment.authorized_at is not None
+        assert payment.status == PaymentStatus.EQUIPMENT_START_PENDING
+        assert payment.provider_transaction_id == context.transaction_uid
+        events = list(
+            (
+                await db.scalars(
+                    select(PaymentEvent).where(PaymentEvent.payment_id == context.payment_id)
+                )
+            ).all()
+        )
+        assert len(events) == 1
+        assert events[0].signature_valid
+        stored = json.dumps(events[0].raw_payload)
+        assert "raw_body_sha256" in stored
+        for sensitive in (
+            "SENSITIVE HOLDER",
+            "401200",
+            "sensitive-card-token",
+            "sensitive@example.test",
+            "device-secret",
+            "Sensitive street",
+        ):
+            assert sensitive not in stored
+        assert (
+            await db.scalar(
+                select(func.count(WashSession.id)).where(
+                    WashSession.payment_id == context.payment_id
+                )
+            )
+            == 1
+        )
+        assert (
+            await db.scalar(
+                select(func.count(EquipmentCommand.id))
+                .join(WashSession)
+                .where(
+                    WashSession.payment_id == context.payment_id,
+                    EquipmentCommand.command_type == EquipmentCommandType.START_SESSION,
+                )
+            )
+            == 1
+        )
+    output = capsys.readouterr().out + capsys.readouterr().err
+    assert "sensitive-card-token" not in output
+    assert "SENSITIVE HOLDER" not in output
+
+
+@pytest.mark.asyncio
+async def test_invalid_basic_or_signature_never_authorizes() -> None:
+    context = await make_bepaid_webhook_context()
+    raw_body = bepaid_webhook_body(context)
+
+    wrong_secret = await post_bepaid_webhook(context, raw_body, secret="wrong-secret")
+    invalid_signature = await post_bepaid_webhook(context, raw_body, signature="invalid%%")
+    missing_signature = await post_bepaid_webhook(context, raw_body, include_signature=False)
+    missing_authorization = await post_bepaid_webhook(
+        context, raw_body, include_authorization=False
+    )
+    signed_malformed = await post_bepaid_webhook(context, b"not-json")
+    async with SessionFactory() as db:
+        account = await db.get(PaymentProviderAccount, context.domain.account.id)
+        assert account is not None
+        account.status = PaymentProviderAccountStatus.SUSPENDED
+        await db.commit()
+    inactive_account = await post_bepaid_webhook(context, raw_body)
+
+    for response in (
+        wrong_secret,
+        invalid_signature,
+        missing_signature,
+        missing_authorization,
+        inactive_account,
+    ):
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "webhook_authentication_failed"
+    assert signed_malformed.status_code == 422
+    assert signed_malformed.json()["error"]["code"] == "invalid_webhook"
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        assert payment.status == PaymentStatus.CUSTOMER_ACTION_REQUIRED
+        assert (
+            await db.scalar(
+                select(func.count(PaymentEvent.id)).where(
+                    PaymentEvent.payment_id == context.payment_id
+                )
+            )
+            == 0
+        )
+        assert (
+            await db.scalar(
+                select(func.count(WashSession.id)).where(
+                    WashSession.payment_id == context.payment_id
+                )
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"amount": 1001}, "webhook_amount_mismatch"),
+        ({"currency": "USD"}, "webhook_currency_mismatch"),
+        ({"test": False}, "webhook_environment_mismatch"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_signed_identity_mismatch_moves_to_manual_review(
+    overrides: dict[str, object], reason: str
+) -> None:
+    context = await make_bepaid_webhook_context()
+
+    response = await post_bepaid_webhook(context, bepaid_webhook_body(context, **overrides))
+
+    assert response.status_code == 200
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        assert payment.status == PaymentStatus.MANUAL_REVIEW
+        assert payment.failure_code == reason
+        assert (
+            await db.scalar(
+                select(func.count(WashSession.id)).where(
+                    WashSession.payment_id == context.payment_id
+                )
+            )
+            == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_status"),
+    [
+        ({"tracking_id": str(uuid4())}, PaymentStatus.CUSTOMER_ACTION_REQUIRED),
+        ({"type": "payment"}, PaymentStatus.CUSTOMER_ACTION_REQUIRED),
+        ({"status": "failed"}, PaymentStatus.FAILED),
+        ({"status": "incomplete"}, PaymentStatus.CUSTOMER_ACTION_REQUIRED),
+        ({"status": "future_status"}, PaymentStatus.CUSTOMER_ACTION_REQUIRED),
+    ],
+)
+@pytest.mark.asyncio
+async def test_non_successful_or_unmatched_notification_never_starts_equipment(
+    overrides: dict[str, object], expected_status: PaymentStatus
+) -> None:
+    context = await make_bepaid_webhook_context()
+
+    response = await post_bepaid_webhook(context, bepaid_webhook_body(context, **overrides))
+
+    assert response.status_code == 200
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        assert payment.status == expected_status
+        assert (
+            await db.scalar(
+                select(func.count(WashSession.id)).where(
+                    WashSession.payment_id == context.payment_id
+                )
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_authenticated_cross_account_webhook_moves_payment_to_manual_review() -> None:
+    payment_context = await make_bepaid_webhook_context()
+    other_context = await make_bepaid_webhook_context()
+    combined_resolver = InMemoryPaymentCredentialResolver(
+        {
+            payment_context.domain.account.credential_reference: payment_context.credentials,
+            other_context.domain.account.credential_reference: other_context.credentials,
+        }
+    )
+    raw_body = bepaid_webhook_body(payment_context)
+
+    response = await post_bepaid_webhook(
+        payment_context,
+        raw_body,
+        credentials=other_context.credentials,
+        resolver=combined_resolver,
+        private_key=other_context.private_key,
+    )
+
+    assert response.status_code == 200
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, payment_context.payment_id)
+        assert payment is not None
+        assert payment.status == PaymentStatus.MANUAL_REVIEW
+        assert payment.failure_code == "webhook_account_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_semantic_duplicate_with_different_bytes_has_one_business_effect() -> None:
+    context = await make_bepaid_webhook_context()
+    compact = bepaid_webhook_body(context)
+    formatted = bepaid_webhook_body(context, indent=2)
+
+    first = await post_bepaid_webhook(context, compact)
+    second = await post_bepaid_webhook(context, formatted)
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["duplicate"] is False
+    assert second.json()["duplicate"] is False
+    async with SessionFactory() as db:
+        assert (
+            await db.scalar(
+                select(func.count(PaymentEvent.id)).where(
+                    PaymentEvent.payment_id == context.payment_id
+                )
+            )
+            == 2
+        )
+        assert (
+            await db.scalar(
+                select(func.count(WashSession.id)).where(
+                    WashSession.payment_id == context.payment_id
+                )
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_bound_provider_transaction_uid_cannot_change() -> None:
+    context = await make_bepaid_webhook_context()
+    assert (await post_bepaid_webhook(context, bepaid_webhook_body(context))).status_code == 200
+
+    response = await post_bepaid_webhook(context, bepaid_webhook_body(context, uid=str(uuid4())))
+
+    assert response.status_code == 200
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        assert payment.provider_transaction_id == context.transaction_uid
+        assert payment.status == PaymentStatus.MANUAL_REVIEW
+        assert payment.failure_code == "webhook_transaction_conflict"
+
+
+@pytest.mark.asyncio
+async def test_paid_payment_cannot_reverse_to_authorized() -> None:
+    context = await make_bepaid_webhook_context()
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        payment.status = PaymentStatus.PAID
+        await db.commit()
+
+    response = await post_bepaid_webhook(context, bepaid_webhook_body(context))
+
+    assert response.status_code == 200
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        assert payment.status == PaymentStatus.PAID
+        assert (
+            await db.scalar(
+                select(func.count(WashSession.id)).where(
+                    WashSession.payment_id == context.payment_id
+                )
+            )
+            == 0
+        )
+
+
+@pytest.mark.asyncio
+async def test_bepaid_webhook_endpoint_rejects_content_type_and_declared_size() -> None:
+    context = await make_bepaid_webhook_context()
+    raw_body = bepaid_webhook_body(context)
+    app.dependency_overrides[get_bepaid_webhook_credential_resolver] = lambda: context.resolver
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            wrong_type = await client.post(
+                "/api/v1/payments/webhooks/bepaid",
+                content=raw_body,
+                headers={"Content-Type": "text/plain"},
+            )
+            too_large = await client.post(
+                "/api/v1/payments/webhooks/bepaid",
+                content=raw_body,
+                headers={"Content-Type": "application/json", "Content-Length": "999999"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_bepaid_webhook_credential_resolver, None)
+    assert wrong_type.status_code == 415
+    assert too_large.status_code == 413
 
 
 @pytest.mark.asyncio

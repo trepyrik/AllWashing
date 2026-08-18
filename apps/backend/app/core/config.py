@@ -74,6 +74,17 @@ class Settings(BaseSettings):
             "bepaid_sandbox_secret_key",
         ),
     )
+    bepaid_sandbox_public_key: str | None = Field(
+        default=None,
+        repr=False,
+        exclude=True,
+        validation_alias=AliasChoices(
+            "BEPAID_SANDBOX_PUBLIC_KEY",
+            "BACKEND_BEPAID_SANDBOX_PUBLIC_KEY",
+            "bepaid_sandbox_public_key",
+        ),
+    )
+    payment_webhook_max_body_bytes: int = Field(default=262_144, ge=1024, le=1_048_576)
 
     equipment_provider: str = "fake"
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
@@ -138,6 +149,8 @@ class Settings(BaseSettings):
                     or not self.bepaid_sandbox_secret_key.get_secret_value()
                 ):
                     missing.append("BEPAID_SANDBOX_SECRET_KEY")
+                if not self.bepaid_sandbox_public_key:
+                    missing.append("BEPAID_SANDBOX_PUBLIC_KEY")
             else:
                 if (
                     self.payment_provider_api_key is None

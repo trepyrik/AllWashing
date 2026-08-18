@@ -104,6 +104,7 @@ def bepaid_settings(**overrides: object) -> dict[str, object]:
         "payment_webhook_base_url": "https://api.example.test/payments/webhooks",
         "bepaid_sandbox_shop_id": "sandbox-shop",
         "bepaid_sandbox_secret_key": BEPAID_SECRET,
+        "bepaid_sandbox_public_key": "test-only-public-key",
     }
     values.update(overrides)
     return values
@@ -114,6 +115,8 @@ def test_bepaid_requires_sandbox_credentials_and_https_callbacks() -> None:
         Settings(**bepaid_settings(bepaid_sandbox_shop_id=None))
     with pytest.raises(ValidationError, match="BEPAID_SANDBOX_SECRET_KEY"):
         Settings(**bepaid_settings(bepaid_sandbox_secret_key=None))
+    with pytest.raises(ValidationError, match="BEPAID_SANDBOX_PUBLIC_KEY"):
+        Settings(**bepaid_settings(bepaid_sandbox_public_key=None))
     with pytest.raises(ValidationError, match="return URL must use HTTPS"):
         Settings(**bepaid_settings(payment_return_base_url="http://app.example.test/return"))
 
@@ -132,5 +135,6 @@ def test_bepaid_settings_do_not_serialize_credentials() -> None:
 
     assert "bepaid_sandbox_shop_id" not in settings.model_dump()
     assert "bepaid_sandbox_secret_key" not in settings.model_dump()
+    assert "bepaid_sandbox_public_key" not in settings.model_dump()
     assert BEPAID_SECRET not in settings.model_dump_json()
     assert BEPAID_SECRET not in repr(settings)

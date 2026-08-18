@@ -42,6 +42,7 @@ the configured reference (default `bepaid/sandbox/demo`) maps server-side enviro
 
 - `BEPAID_SANDBOX_SHOP_ID`
 - `BEPAID_SANDBOX_SECRET_KEY`
+- `BEPAID_SANDBOX_PUBLIC_KEY`
 
 Values are never stored in PostgreSQL. `BePaidCredentials` excludes both identity and secret fields
 from serialization; the secret is also excluded from `repr`. The resolved Shop ID must equal the
@@ -56,8 +57,8 @@ expiration is the same timezone-aware deadline used by the local checkout TTL. M
 provide a provider, merchant, callback URL, test flag, transaction type, or credential.
 
 Return URLs are derived from `PAYMENT_RETURN_BASE_URL`; notification is derived from
-`PAYMENT_WEBHOOK_BASE_URL` and points at the future `/bepaid` webhook path. Both configured bases
-must use HTTPS. No real bePaid webhook route or transition handling exists yet.
+`PAYMENT_WEBHOOK_BASE_URL` and points at the signed `/bepaid` webhook path. Both configured bases
+must use HTTPS. See [Trusted bePaid authorization webhook](bepaid-signed-webhook.md).
 
 Before returning a checkout URL, the adapter requires HTTPS, no user information, the standard HTTPS
 port, and the exact allowlisted host `checkout.bepaid.by`. This prevents a malformed provider reply
@@ -111,11 +112,7 @@ Status lookup is read-only in this task. It does not transition the payment doma
 
 ## Intentionally deferred
 
-Production credentials and mode, signed webhook ingestion, capture, void, refund/partial refund,
+Production credentials and mode, capture, void, refund/partial refund,
 saved-card/tokenization flows, Apple Pay, Google Pay, reconciliation workers, cloud secret loading,
 credential rotation, acquiring failover, and card-entry UI are not implemented. Unsupported adapter
 operations raise an explicit provider capability error and never fall back to the fake provider.
-
-The next task will add a signed bePaid webhook endpoint. It must verify the provider signature and
-bind merchant, tracking ID, amount, currency, and sandbox identity before invoking controlled domain
-state transitions.

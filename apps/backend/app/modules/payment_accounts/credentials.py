@@ -16,6 +16,7 @@ class PaymentProviderCredentials(BaseModel):
 class BePaidCredentials(PaymentProviderCredentials):
     shop_id: str = Field(exclude=True, repr=False)
     secret_key: SecretStr = Field(exclude=True, repr=False)
+    webhook_public_key: str = Field(exclude=True, repr=False)
 
 
 class PaymentCredentialResolver(Protocol):
@@ -57,9 +58,11 @@ def get_payment_credential_resolver(
         config.bepaid_sandbox_shop_id
         and config.bepaid_sandbox_secret_key is not None
         and config.bepaid_sandbox_secret_key.get_secret_value()
+        and config.bepaid_sandbox_public_key
     ):
         values[config.bepaid_sandbox_credential_reference] = BePaidCredentials(
             shop_id=config.bepaid_sandbox_shop_id,
             secret_key=config.bepaid_sandbox_secret_key,
+            webhook_public_key=config.bepaid_sandbox_public_key,
         )
     return InMemoryPaymentCredentialResolver(values)

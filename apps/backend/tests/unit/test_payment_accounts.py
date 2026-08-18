@@ -191,6 +191,7 @@ async def test_bepaid_environment_credentials_are_secret_safe_and_reference_scop
         bepaid_sandbox_credential_reference="bepaid/sandbox/merchant-one",
         bepaid_sandbox_shop_id="merchant-one",
         bepaid_sandbox_secret_key=secret,
+        bepaid_sandbox_public_key="test-only-public-key",
     )
     resolver = get_payment_credential_resolver(settings)
 

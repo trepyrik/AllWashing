@@ -79,6 +79,10 @@ class VerifiedWebhookEvent:
     currency: str
     provider_account_id: str | None
     payload: dict[str, Any]
+    provider_transaction_id: str | None = None
+    tracking_id: str | None = None
+    provider_status: str | None = None
+    test: bool | None = None
 
 
 class PaymentProvider(Protocol):

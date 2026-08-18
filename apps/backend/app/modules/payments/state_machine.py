@@ -15,6 +15,7 @@ ALLOWED_TRANSITIONS: dict[PaymentStatus, set[PaymentStatus]] = {
     },
     PaymentStatus.CUSTOMER_ACTION_REQUIRED: {
         PaymentStatus.AUTHORIZATION_PENDING,
+        PaymentStatus.AUTHORIZED,
         PaymentStatus.FAILED,
     },
     PaymentStatus.AUTHORIZATION_PENDING: {PaymentStatus.AUTHORIZED, PaymentStatus.FAILED},

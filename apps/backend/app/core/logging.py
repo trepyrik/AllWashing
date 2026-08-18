@@ -36,6 +36,7 @@ BUSINESS_ID_KEYS = frozenset(
         "webhook_event_id",
     }
 )
+SAFE_SECURITY_KEYS = frozenset({"signature_valid"})
 
 
 def _normalize_key(key: object) -> str:
@@ -45,7 +46,7 @@ def _normalize_key(key: object) -> str:
 
 def _is_sensitive_log_key(key: object) -> bool:
     normalized = _normalize_key(key)
-    if normalized in BUSINESS_ID_KEYS:
+    if normalized in BUSINESS_ID_KEYS or normalized in SAFE_SECURITY_KEYS:
         return False
     return any(concept in normalized for concept in SENSITIVE_LOG_KEY_CONCEPTS)
 

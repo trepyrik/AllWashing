@@ -112,6 +112,10 @@ async def process_next_command(
         assert session is not None
         payment = await db.get(PaymentTransaction, session.payment_id)
         assert payment is not None
+        if payment.status != PaymentStatus.EQUIPMENT_START_PENDING:
+            command.status = EquipmentCommandStatus.CANCELLED
+            command.last_error = "payment_state_no_longer_allows_start"
+            return True
         if command.expires_at <= now:
             command.status = EquipmentCommandStatus.EXPIRED
             command.last_error = "command_expired"

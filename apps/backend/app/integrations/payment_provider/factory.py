@@ -59,7 +59,11 @@ def payment_configuration_readiness(settings: Settings | None = None) -> tuple[b
     if config.payment_provider == "bepaid":
         if config.is_production or config.payment_provider_mode.value != "sandbox":
             return False, "Configured payment provider adapter is unavailable"
-        if not config.bepaid_sandbox_shop_id or config.bepaid_sandbox_secret_key is None:
+        if (
+            not config.bepaid_sandbox_shop_id
+            or config.bepaid_sandbox_secret_key is None
+            or not config.bepaid_sandbox_public_key
+        ):
             return False, "Configured payment provider credentials are unavailable"
         return True, "ready"
     return False, "Configured payment provider adapter is unavailable"

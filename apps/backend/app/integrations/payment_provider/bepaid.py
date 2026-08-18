@@ -1,8 +1,15 @@
 import base64
+import binascii
+import hashlib
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from app.core.config import PaymentProviderMode, Settings
 from app.integrations.payment_provider.base import (
@@ -16,6 +23,7 @@ from app.integrations.payment_provider.base import (
     VoidResult,
 )
 from app.integrations.payment_provider.errors import (
+    ProviderAuthenticationError,
     ProviderCapabilityError,
     ProviderProtocolError,
     ProviderValidationError,
@@ -160,7 +168,70 @@ class BePaidPaymentProvider:
         self._unsupported()
 
     def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent:
-        self._unsupported()
+        self._verify_content_signature(raw_body, signature)
+        try:
+            decoded = json.loads(raw_body)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ProviderProtocolError() from exc
+        if not isinstance(decoded, dict):
+            raise ProviderProtocolError()
+        transaction = self._object(decoded, "transaction", None)
+        uid = self._required_string(transaction, "uid", None)
+        transaction_type = self._required_string(transaction, "type", None)
+        status = self._required_string(transaction, "status", None)
+        tracking_id = self._required_string(transaction, "tracking_id", None)
+        currency = self._required_string(transaction, "currency", None)
+        amount = transaction.get("amount")
+        test = transaction.get("test")
+        if not isinstance(amount, int) or isinstance(amount, bool) or not isinstance(test, bool):
+            raise ProviderProtocolError()
+        status_event = {
+            "successful": "succeeded",
+            "failed": "failed",
+            "incomplete": "incomplete",
+        }.get(status, "unknown")
+        event_id = (
+            "bepaid:"
+            + hashlib.sha256(str(self._account_id).encode("ascii") + b":" + raw_body).hexdigest()
+        )
+        return VerifiedWebhookEvent(
+            provider_event_id=event_id,
+            provider_payment_id=uid,
+            event_type=f"{transaction_type}.{status_event}",
+            amount_minor=amount,
+            currency=currency,
+            provider_account_id=self._credentials.shop_id,
+            payload=decoded,
+            provider_transaction_id=uid,
+            tracking_id=tracking_id,
+            provider_status=status,
+            test=test,
+        )
+
+    def _verify_content_signature(self, raw_body: bytes, signature: str) -> None:
+        if not signature:
+            raise ProviderAuthenticationError()
+        try:
+            signature_bytes = base64.b64decode(signature, validate=True)
+            key_data = self._credentials.webhook_public_key.strip().encode("ascii")
+            if b"-----BEGIN" in key_data:
+                public_key = serialization.load_pem_public_key(key_data)
+            else:
+                public_key = serialization.load_der_public_key(
+                    base64.b64decode(key_data, validate=True)
+                )
+            if not isinstance(public_key, rsa.RSAPublicKey):
+                raise TypeError
+            public_key.verify(signature_bytes, raw_body, padding.PKCS1v15(), hashes.SHA256())
+        except (
+            InvalidSignature,
+            UnsupportedAlgorithm,
+            ValueError,
+            TypeError,
+            binascii.Error,
+            UnicodeEncodeError,
+        ) as exc:
+            raise ProviderAuthenticationError() from exc
 
     @staticmethod
     def _unsupported() -> NoReturn:

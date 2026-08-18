@@ -35,6 +35,7 @@ from app.modules.payment_accounts.models import (
 
 SHOP_ID = "sandbox-shop-123"
 SECRET_KEY = "sandbox-secret-that-must-not-leak"
+PUBLIC_KEY = "test-only-public-key"
 PAYMENT_ID = "7ed9e8cc-170f-4e7d-bdbf-cbe66f82be10"
 TOKEN = "checkout-token-123"
 REDIRECT_URL = "https://checkout.bepaid.by/v2/checkout?token=checkout-token-123"
@@ -51,6 +52,7 @@ def bepaid_settings(**overrides: object) -> Settings:
         "payment_webhook_base_url": "https://api.example.test/api/v1/payments/webhooks",
         "bepaid_sandbox_shop_id": SHOP_ID,
         "bepaid_sandbox_secret_key": SECRET_KEY,
+        "bepaid_sandbox_public_key": PUBLIC_KEY,
     }
     values.update(overrides)
     return Settings(**values)
@@ -72,7 +74,11 @@ def account(**overrides: object) -> PaymentProviderAccount:
 
 
 def credentials() -> BePaidCredentials:
-    return BePaidCredentials(shop_id=SHOP_ID, secret_key=SECRET_KEY)
+    return BePaidCredentials(
+        shop_id=SHOP_ID,
+        secret_key=SECRET_KEY,
+        webhook_public_key=PUBLIC_KEY,
+    )
 
 
 def expected() -> PaymentStatusExpectation:
@@ -423,7 +429,7 @@ async def test_unimplemented_bepaid_capabilities_fail_explicitly() -> None:
         await provider.void_authorization(provider_payment_id=TOKEN, request_id="void")
     with pytest.raises(ProviderCapabilityError):
         await provider.refund(provider_payment_id=TOKEN, amount_minor=1000, request_id="refund")
-    with pytest.raises(ProviderCapabilityError):
+    with pytest.raises(ProviderAuthenticationError):
         provider.verify_and_parse_webhook(b"{}", "signature")
 
 
@@ -449,7 +455,9 @@ async def test_factory_rejects_wrong_credential_type_or_merchant_identity() -> N
     wrong_merchant = InMemoryPaymentCredentialResolver(
         {
             configured_account.credential_reference: BePaidCredentials(
-                shop_id="different-shop", secret_key="safe-test"
+                shop_id="different-shop",
+                secret_key="safe-test",
+                webhook_public_key=PUBLIC_KEY,
             )
         }
     )
