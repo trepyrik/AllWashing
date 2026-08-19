@@ -18,6 +18,7 @@ class WashSessionResponse(BaseModel):
     top_up_credit_minor: int
     consumed_amount_minor: int
     remaining_credit_minor: int
+    currency: str
     active_program_id: UUID | None
     started_at: datetime | None
     finished_at: datetime | None

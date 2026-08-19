@@ -121,6 +121,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_payment_security_configuration(self) -> "Settings":
+        _ = self.top_up_amounts_minor
         is_fake = self.payment_provider == "fake"
         is_bepaid = self.payment_provider == "bepaid"
 

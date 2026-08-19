@@ -106,6 +106,7 @@ def to_response(session: WashSession) -> WashSessionResponse:
         top_up_credit_minor=session.top_up_credit_minor,
         consumed_amount_minor=session.consumed_amount_minor,
         remaining_credit_minor=session.remaining_credit_minor,
+        currency=session.payment.currency,
         active_program_id=session.active_program_id,
         started_at=session.started_at,
         finished_at=session.finished_at,
@@ -113,7 +114,9 @@ def to_response(session: WashSession) -> WashSessionResponse:
 
 
 def _visible_query(user: User) -> Select[tuple[WashSession]]:
-    query = select(WashSession).options(selectinload(WashSession.station))
+    query = select(WashSession).options(
+        selectinload(WashSession.station), selectinload(WashSession.payment)
+    )
     if user.role not in {UserRole.PLATFORM_ADMIN, UserRole.SUPER_ADMIN}:
         if user.role in {UserRole.OWNER, UserRole.MANAGER, UserRole.SUPPORT}:
             query = query.join(PaymentTransaction).where(
