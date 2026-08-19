@@ -209,11 +209,20 @@ async def process_webhook(
                                 new_status=PaymentStatus.AUTHORIZED,
                                 db=db,
                             )
-                            from app.modules.wash_sessions.service import (
-                                create_initial_session_and_command,
-                            )
+                            from app.modules.payments.models import PaymentPurpose
 
-                            await create_initial_session_and_command(db, payment)
+                            if payment.purpose == PaymentPurpose.SESSION_TOP_UP:
+                                from app.modules.wash_sessions.top_up_service import (
+                                    authorize_top_up_and_create_command,
+                                )
+
+                                await authorize_top_up_and_create_command(db, payment)
+                            else:
+                                from app.modules.wash_sessions.service import (
+                                    create_initial_session_and_command,
+                                )
+
+                                await create_initial_session_and_command(db, payment)
                             event.processing_status = PaymentEventProcessingStatus.PROCESSED
                     elif verified.event_type == "authorization.failed":
                         PaymentStateMachine.transition(
@@ -235,6 +244,11 @@ async def process_webhook(
                             entity_id=event.id,
                             data={"reason": "unsupported_webhook_event"},
                         )
+                    from app.modules.wash_sessions.top_up_service import (
+                        synchronize_top_up_with_payment,
+                    )
+
+                    await synchronize_top_up_with_payment(db, payment)
                     event.processed_at = datetime.now(UTC)
     except IntegrityError:
         await db.rollback()

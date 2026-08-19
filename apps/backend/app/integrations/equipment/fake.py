@@ -15,6 +15,12 @@ class FakeEquipmentProvider:
         self.executed_keys: set[str] = set()
 
     async def execute_start(self, payload: dict[str, Any]) -> EquipmentResult:
+        return await self._execute(payload)
+
+    async def execute_add_credit(self, payload: dict[str, Any]) -> EquipmentResult:
+        return await self._execute(payload)
+
+    async def _execute(self, payload: dict[str, Any]) -> EquipmentResult:
         key = str(payload["idempotency_key"])
         if key in self.executed_keys:
             return EquipmentResult(
