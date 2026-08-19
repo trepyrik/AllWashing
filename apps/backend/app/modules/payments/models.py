@@ -139,6 +139,7 @@ def prevent_provider_transaction_rebinding(
 class PaymentProviderOperationType(StrEnum):
     CAPTURE = "CAPTURE"
     VOID = "VOID"
+    REFUND = "REFUND"
 
 
 class PaymentProviderOperationStatus(StrEnum):
@@ -147,6 +148,7 @@ class PaymentProviderOperationStatus(StrEnum):
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
     UNKNOWN = "UNKNOWN"
+    CANCELLED = "CANCELLED"
 
 
 class PaymentReconciliationStatus(StrEnum):
@@ -166,6 +168,7 @@ class PaymentProviderOperation(Base):
             name="uq_payment_provider_operation_payment_type",
         ),
         UniqueConstraint("request_id", name="uq_payment_provider_operation_request_id"),
+        UniqueConstraint("refund_id", name="uq_payment_provider_operation_refund_id"),
         CheckConstraint("amount_minor > 0", name="ck_payment_provider_operation_amount_positive"),
         Index(
             "uq_payment_provider_operation_financial_direction",
@@ -203,6 +206,11 @@ class PaymentProviderOperation(Base):
         PGUUID(as_uuid=True),
         ForeignKey("payment_provider_accounts.id", ondelete="RESTRICT"),
         index=True,
+    )
+    refund_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("refunds.id", ondelete="RESTRICT"),
+        nullable=True,
     )
     operation_type: Mapped[PaymentProviderOperationType] = mapped_column(
         Enum(PaymentProviderOperationType, name="payment_provider_operation_type")
@@ -267,14 +275,31 @@ class PaymentProviderOperation(Base):
 
     payment = relationship("PaymentTransaction")
     provider_account = relationship("PaymentProviderAccount")
+    refund = relationship("Refund", foreign_keys=[refund_id], back_populates="provider_operation")
 
 
 @event.listens_for(PaymentProviderOperation, "before_update")
 def prevent_provider_operation_rebinding(
     _mapper: object, _connection: object, target: PaymentProviderOperation
 ) -> None:
-    history = inspect(target).attrs.provider_operation_id.history
-    if history.has_changes() and any(value is not None for value in history.deleted):
+    state = inspect(target)
+    for field in (
+        "payment_id",
+        "provider_account_id",
+        "refund_id",
+        "operation_type",
+        "request_id",
+        "parent_provider_transaction_id",
+        "provider_tracking_id",
+        "amount_minor",
+        "currency",
+    ):
+        if state.attrs[field].history.has_changes():
+            raise ValueError("Provider operation financial binding is immutable")
+    provider_id_history = state.attrs.provider_operation_id.history
+    if provider_id_history.has_changes() and any(
+        value is not None for value in provider_id_history.deleted
+    ):
         raise ValueError("Provider operation binding is immutable")
 
 
@@ -364,9 +389,17 @@ class Refund(Base):
     )
 
     payment = relationship("PaymentTransaction")
-    capture_operation = relationship("PaymentProviderOperation")
+    capture_operation = relationship(
+        "PaymentProviderOperation", foreign_keys=[capture_operation_id]
+    )
     provider_account = relationship("PaymentProviderAccount")
     requested_by = relationship("User")
+    provider_operation = relationship(
+        "PaymentProviderOperation",
+        foreign_keys="PaymentProviderOperation.refund_id",
+        back_populates="refund",
+        uselist=False,
+    )
 
 
 @event.listens_for(Refund, "before_update")
@@ -380,8 +413,12 @@ def prevent_refund_financial_rebinding(
         "provider_account_id",
         "amount_minor",
         "currency",
+        "provider_refund_id",
     ):
-        if state.attrs[field].history.has_changes():
+        history = state.attrs[field].history
+        if history.has_changes() and (
+            field != "provider_refund_id" or any(value is not None for value in history.deleted)
+        ):
             raise ValueError("Refund financial binding is immutable")
 
 

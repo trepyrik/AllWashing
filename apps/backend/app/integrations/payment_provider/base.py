@@ -75,12 +75,18 @@ class VoidResult:
 
 @dataclass(frozen=True)
 class RefundResult:
-    success: bool
+    outcome: ProviderOperationOutcome
     retryable: bool = False
     code: str | None = None
     message: str | None = None
     provider_request_id: str | None = None
-    provider_refund_id: str | None = None
+    provider_operation_id: str | None = None
+    provider_status: str | None = None
+    refunded_amount_minor: int | None = None
+
+    @property
+    def success(self) -> bool:
+        return self.outcome == ProviderOperationOutcome.SUCCEEDED
 
 
 class ProviderPaymentState(StrEnum):
@@ -160,7 +166,14 @@ class PaymentProvider(Protocol):
     ) -> VoidResult: ...
 
     async def refund(
-        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+        self,
+        *,
+        parent_provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
+        reason: str,
     ) -> RefundResult: ...
 
     async def get_payment_status(

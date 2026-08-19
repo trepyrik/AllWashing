@@ -78,6 +78,7 @@ from app.modules.payments.provider_operations import (
     execute_capture,
     execute_void,
     provider_operation_request_id,
+    refund_provider_reason,
 )
 from app.modules.payments.reconciliation import PaymentReconciliationProcessor
 from app.modules.payments.refund_service import (
@@ -1494,7 +1495,10 @@ async def test_bepaid_operation_is_durable_idempotent_and_transitions_via_state_
         assert f"payment_{audit_suffix}_succeeded" in events
 
 
-@pytest.mark.parametrize("operation_type", list(PaymentProviderOperationType))
+@pytest.mark.parametrize(
+    "operation_type",
+    [PaymentProviderOperationType.CAPTURE, PaymentProviderOperationType.VOID],
+)
 @pytest.mark.asyncio
 async def test_unknown_operation_survives_restart_and_retries_same_request_id(
     operation_type: PaymentProviderOperationType,
@@ -2084,7 +2088,10 @@ async def test_successful_reconciliation_finalizes_payment(
     assert provider.uid_queries == []
 
 
-@pytest.mark.parametrize("operation_type", list(PaymentProviderOperationType))
+@pytest.mark.parametrize(
+    "operation_type",
+    [PaymentProviderOperationType.CAPTURE, PaymentProviderOperationType.VOID],
+)
 @pytest.mark.asyncio
 async def test_failed_reconciliation_moves_payment_to_manual_review(
     operation_type: PaymentProviderOperationType,
@@ -2105,7 +2112,10 @@ async def test_failed_reconciliation_moves_payment_to_manual_review(
         assert stored.reconciliation_status == PaymentReconciliationStatus.RESOLVED
 
 
-@pytest.mark.parametrize("operation_type", list(PaymentProviderOperationType))
+@pytest.mark.parametrize(
+    "operation_type",
+    [PaymentProviderOperationType.CAPTURE, PaymentProviderOperationType.VOID],
+)
 @pytest.mark.parametrize(
     "provider_state",
     [ProviderOperationState.INCOMPLETE, ProviderOperationState.UNKNOWN],
@@ -2829,9 +2839,11 @@ async def test_invalid_capture_or_merchant_binding_blocks_refund(corruption: str
                 assert stored is not None
                 stored.status = PaymentProviderOperationStatus.FAILED
             elif corruption == "amount":
-                stored = await db.get(PaymentProviderOperation, capture.id)
-                assert stored is not None
-                stored.amount_minor += 1
+                await db.execute(
+                    PaymentProviderOperation.__table__.update()
+                    .where(PaymentProviderOperation.id == capture.id)
+                    .values(amount_minor=capture.amount_minor + 1)
+                )
             else:
                 await db.execute(
                     PaymentProviderOperation.__table__.update()
@@ -3221,3 +3233,528 @@ def test_no_customer_refund_execution_route_exists() -> None:
         path.startswith("/api/v1/payments/") and path.endswith("/refunds") and "POST" in methods
         for path, methods in routes
     )
+
+
+async def make_refund_operation_context(
+    *,
+    reason_code: RefundReasonCode = RefundReasonCode.CUSTOMER_REQUEST,
+) -> tuple[
+    BePaidWebhookContext,
+    PaymentProviderOperation,
+    Refund,
+    PaymentProviderOperation,
+    User,
+]:
+    context, capture = await make_paid_capture_context()
+    actor = await make_refund_actor()
+    async with SessionFactory() as db:
+        refund = await create_full_refund(
+            db,
+            payment_id=context.payment_id,
+            actor=actor,
+            payload=refund_payload(reason_code=reason_code),
+            idempotency_key=f"refund-{uuid4()}",
+        )
+        operation = await db.scalar(
+            select(PaymentProviderOperation).where(PaymentProviderOperation.refund_id == refund.id)
+        )
+        assert operation is not None
+        return context, capture, refund, operation, actor
+
+
+def refund_success_response(
+    operation: PaymentProviderOperation,
+    *,
+    uid: str | None = None,
+    status: str = "successful",
+    **overrides: object,
+) -> dict[str, object]:
+    transaction: dict[str, object] = {
+        "uid": uid or str(uuid4()),
+        "type": "refund",
+        "status": status,
+        "parent_uid": operation.parent_provider_transaction_id,
+        "amount": operation.amount_minor,
+        "currency": operation.currency,
+        "tracking_id": operation.provider_tracking_id,
+        "test": True,
+        "shop_id": None,
+        "code": "S.0000" if status == "successful" else "F.0105",
+    }
+    transaction.update(overrides)
+    return {"transaction": transaction}
+
+
+@pytest.mark.parametrize(
+    ("reason_code", "expected"),
+    [
+        (RefundReasonCode.CUSTOMER_REQUEST, "Customer request"),
+        (RefundReasonCode.SERVICE_NOT_DELIVERED, "Service not delivered"),
+        (RefundReasonCode.SERVICE_QUALITY, "Service quality issue"),
+        (RefundReasonCode.DUPLICATE_CHARGE, "Duplicate charge"),
+        (RefundReasonCode.OPERATOR_CORRECTION, "Operator correction"),
+        (RefundReasonCode.OTHER, "Administrative refund"),
+    ],
+)
+def test_refund_provider_reason_is_controlled(reason_code: RefundReasonCode, expected: str) -> None:
+    assert refund_provider_reason(reason_code) == expected
+
+
+@pytest.mark.asyncio
+async def test_approved_refund_enqueues_one_immutable_provider_operation() -> None:
+    context, capture, refund, operation, _ = await make_refund_operation_context()
+    assert operation.operation_type == PaymentProviderOperationType.REFUND
+    assert operation.refund_id == refund.id
+    assert operation.payment_id == context.payment_id
+    assert operation.provider_account_id == context.domain.account.id
+    assert operation.parent_provider_transaction_id == capture.provider_operation_id
+    assert operation.amount_minor == refund.amount_minor
+    assert operation.currency == refund.currency
+    assert operation.provider_tracking_id == str(operation.id)
+    assert operation.request_id == provider_operation_request_id(
+        context.payment_id,
+        PaymentProviderOperationType.REFUND,
+        refund_id=refund.id,
+    )
+    assert operation.request_id != capture.request_id
+    async with SessionFactory() as db:
+        count = await db.scalar(
+            select(func.count(PaymentProviderOperation.id)).where(
+                PaymentProviderOperation.refund_id == refund.id
+            )
+        )
+        assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_refund_worker_success_uses_capture_uid_and_finalizes_refunded() -> None:
+    context, capture, refund, operation, _ = await make_refund_operation_context(
+        reason_code=RefundReasonCode.SERVICE_QUALITY
+    )
+    requests: list[httpx.Request] = []
+    refund_uid = str(uuid4())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=refund_success_response(operation, uid=refund_uid))
+
+    async with PaymentHttpClient(
+        settings=context.settings, transport=httpx.MockTransport(handler)
+    ) as http_client:
+        async with SessionFactory() as db:
+            assert await PaymentSettlementProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                http_client=http_client,
+                operation_id=operation.id,
+            ).process_next()
+
+    assert len(requests) == 1
+    body = json.loads(requests[0].content)["request"]
+    assert body == {
+        "parent_uid": capture.provider_operation_id,
+        "amount": refund.amount_minor,
+        "reason": "Service quality issue",
+    }
+    assert requests[0].headers["RequestID"] == operation.request_id
+    async with SessionFactory() as db:
+        stored_payment = await db.get(PaymentTransaction, context.payment_id)
+        stored_refund = await db.get(Refund, refund.id)
+        stored_operation = await db.get(PaymentProviderOperation, operation.id)
+        audit_events = list(
+            (await db.scalars(select(AuditLog).where(AuditLog.entity_id == operation.id))).all()
+        )
+        assert stored_payment is not None and stored_payment.status == PaymentStatus.REFUNDED
+        assert stored_refund is not None and stored_refund.status == RefundStatus.SUCCEEDED
+        assert stored_refund.provider_refund_id == refund_uid
+        assert stored_operation is not None
+        assert stored_operation.status == PaymentProviderOperationStatus.SUCCEEDED
+        assert stored_operation.provider_operation_id == refund_uid
+        assert stored_operation.provider_operation_id != capture.provider_operation_id
+        assert {
+            "payment_refund_provider_enqueued",
+            "payment_refund_provider_requested",
+            "payment_refund_provider_succeeded",
+        }.issubset({event.event_type for event in audit_events})
+        audit_json = json.dumps([event.data for event in audit_events], sort_keys=True)
+        assert "credential_reference" not in audit_json
+        assert "Authorization" not in audit_json
+        assert "Service quality issue" not in audit_json
+
+
+@pytest.mark.parametrize("outcome", ["rejected", "unknown"])
+@pytest.mark.asyncio
+async def test_refund_worker_never_claims_money_returned_without_positive_evidence(
+    outcome: str,
+) -> None:
+    context, _, refund, operation, _ = await make_refund_operation_context()
+    if outcome == "rejected":
+        response = httpx.Response(200, json=refund_success_response(operation, status="failed"))
+    else:
+        response = httpx.Response(
+            200,
+            json=refund_success_response(operation, currency="USD"),
+        )
+    async with PaymentHttpClient(
+        settings=context.settings,
+        transport=httpx.MockTransport(lambda _: response),
+    ) as http_client:
+        async with SessionFactory() as db:
+            await PaymentSettlementProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                http_client=http_client,
+                operation_id=operation.id,
+            ).process_next()
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored_refund = await db.get(Refund, refund.id)
+        stored_operation = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status != PaymentStatus.REFUNDED
+        assert stored_refund is not None
+        assert stored_operation is not None
+        if outcome == "rejected":
+            assert payment.status == PaymentStatus.MANUAL_REVIEW
+            assert stored_refund.status == RefundStatus.FAILED
+            assert stored_operation.status == PaymentProviderOperationStatus.FAILED
+        else:
+            assert payment.status == PaymentStatus.REFUND_PENDING
+            assert stored_refund.status == RefundStatus.UNKNOWN
+            assert stored_operation.status == PaymentProviderOperationStatus.UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_refund_keeps_original_account_when_company_default_changes() -> None:
+    context, _, refund, operation, _ = await make_refund_operation_context()
+    original_account_id = operation.provider_account_id
+    async with SessionFactory() as db:
+        async with db.begin():
+            original = await db.get(PaymentProviderAccount, original_account_id)
+            assert original is not None
+            original.is_default = False
+            replacement = PaymentProviderAccount(
+                company_id=original.company_id,
+                provider="bepaid",
+                provider_mode=PaymentProviderAccountMode.SANDBOX,
+                external_merchant_id=f"replacement-{uuid4()}",
+                credential_reference="bepaid/sandbox/replacement",
+                status=PaymentProviderAccountStatus.ACTIVE,
+                is_default=True,
+                activated_at=datetime.now(UTC),
+            )
+            db.add(replacement)
+    async with SessionFactory() as db:
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        stored_refund = await db.get(Refund, refund.id)
+        assert stored is not None and stored.provider_account_id == original_account_id
+        assert (
+            stored_refund is not None and stored_refund.provider_account_id == original_account_id
+        )
+
+
+@pytest.mark.asyncio
+async def test_missing_capture_uid_or_over_refund_blocks_provider_submission() -> None:
+    context, capture, refund, operation, _ = await make_refund_operation_context()
+    calls = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=refund_success_response(operation))
+
+    async with SessionFactory() as db:
+        async with db.begin():
+            await db.execute(
+                PaymentProviderOperation.__table__.update()
+                .where(PaymentProviderOperation.id == capture.id)
+                .values(provider_operation_id=None)
+            )
+            await db.execute(
+                Refund.__table__.update()
+                .where(Refund.id == refund.id)
+                .values(amount_minor=capture.amount_minor + 1)
+            )
+    async with PaymentHttpClient(
+        settings=context.settings, transport=httpx.MockTransport(handler)
+    ) as http_client:
+        async with SessionFactory() as db:
+            assert not await PaymentSettlementProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                http_client=http_client,
+                operation_id=operation.id,
+            ).process_next()
+    assert calls == 0
+    async with SessionFactory() as db:
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.UNKNOWN
+        assert stored.reconciliation_status == PaymentReconciliationStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_pending_refund_can_cancel_but_claimed_refund_cannot() -> None:
+    context, _, refund, operation, actor = await make_refund_operation_context()
+    async with SessionFactory() as db:
+        cancelled = await cancel_refund(db, refund_id=refund.id, actor=actor)
+        stored_operation = await db.get(PaymentProviderOperation, operation.id)
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert cancelled.status == RefundStatus.CANCELLED
+        assert stored_operation is not None
+        assert stored_operation.status == PaymentProviderOperationStatus.CANCELLED
+        assert payment is not None and payment.status == PaymentStatus.PAID
+
+    context, _, refund, operation, actor = await make_refund_operation_context()
+    first_db = SessionFactory()
+    try:
+        claim = await PaymentSettlementProcessor(
+            first_db,
+            credential_resolver=context.resolver,
+            settings=context.settings,
+            operation_id=operation.id,
+        ).claim_next()
+        assert claim is not None
+        async with SessionFactory() as second_db:
+            with pytest.raises(ConflictError, match="already started|pre-provider"):
+                await cancel_refund(second_db, refund_id=refund.id, actor=actor)
+    finally:
+        await first_db.close()
+
+
+@pytest.mark.asyncio
+async def test_ten_refund_replays_and_two_workers_keep_one_financial_operation() -> None:
+    context, _ = await make_paid_capture_context()
+    actor = await make_refund_actor()
+    key = f"refund-replay-{uuid4()}"
+    refund_ids: list[UUID] = []
+    for _ in range(10):
+        async with SessionFactory() as db:
+            replay = await create_full_refund(
+                db,
+                payment_id=context.payment_id,
+                actor=actor,
+                payload=refund_payload(),
+                idempotency_key=key,
+            )
+            refund_ids.append(replay.id)
+    assert len(set(refund_ids)) == 1
+    async with SessionFactory() as db:
+        operation = await db.scalar(
+            select(PaymentProviderOperation).where(
+                PaymentProviderOperation.refund_id == refund_ids[0]
+            )
+        )
+        assert operation is not None
+        count = await db.scalar(
+            select(func.count(PaymentProviderOperation.id)).where(
+                PaymentProviderOperation.refund_id == refund_ids[0]
+            )
+        )
+        assert count == 1
+
+    first_db = SessionFactory()
+    second_db = SessionFactory()
+    try:
+        first, second = await asyncio.gather(
+            PaymentSettlementProcessor(
+                first_db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                operation_id=operation.id,
+            ).claim_next(),
+            PaymentSettlementProcessor(
+                second_db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                operation_id=operation.id,
+            ).claim_next(),
+        )
+        assert sum(claim is not None for claim in (first, second)) == 1
+    finally:
+        await first_db.close()
+        await second_db.close()
+
+
+async def make_unknown_refund_operation(
+    *,
+    provider_operation_id: str | None = None,
+) -> tuple[BePaidWebhookContext, Refund, PaymentProviderOperation]:
+    context, _, refund, operation, _ = await make_refund_operation_context()
+    async with SessionFactory() as db:
+        async with db.begin():
+            stored_refund = await db.get(Refund, refund.id)
+            stored = await db.get(PaymentProviderOperation, operation.id)
+            assert stored_refund is not None and stored is not None
+            now = datetime.now(UTC)
+            stored_refund.status = RefundStatus.UNKNOWN
+            stored.status = PaymentProviderOperationStatus.UNKNOWN
+            stored.available_at = None
+            stored.unknown_since = now
+            stored.provider_operation_id = provider_operation_id
+            stored.reconciliation_status = PaymentReconciliationStatus.PENDING
+            stored.next_reconciliation_at = now
+        return context, stored_refund, stored
+
+
+@pytest.mark.parametrize("lookup", ["uid", "tracking"])
+@pytest.mark.asyncio
+async def test_refund_reconciliation_success_by_uid_or_tracking(
+    lookup: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    known_uid = str(uuid4()) if lookup == "uid" else None
+    context, refund, operation = await make_unknown_refund_operation(
+        provider_operation_id=known_uid
+    )
+    candidate = reconciliation_candidate(context, operation, uid=known_uid)
+    provider = ReconciliationProvider((candidate,))
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored_refund = await db.get(Refund, refund.id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.REFUNDED
+        assert stored_refund is not None and stored_refund.status == RefundStatus.SUCCEEDED
+        assert stored_refund.provider_refund_id == candidate.provider_operation_id
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.SUCCEEDED
+    assert provider.uid_queries == ([known_uid] if known_uid is not None else [])
+    assert provider.tracking_queries == (
+        [operation.provider_tracking_id] if known_uid is None else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("parent_uid", "wrong-capture"),
+        ("amount_minor", 1001),
+        ("currency", "USD"),
+        ("merchant_id", "wrong-shop"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_refund_uid_reconciliation_rejects_identity_mismatch(
+    field: str,
+    bad_value: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = str(uuid4())
+    context, refund, operation = await make_unknown_refund_operation(provider_operation_id=uid)
+    provider = ReconciliationProvider(
+        (reconciliation_candidate(context, operation, uid=uid, **{field: bad_value}),)
+    )
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored_refund = await db.get(Refund, refund.id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert stored_refund is not None and stored_refund.status == RefundStatus.MANUAL_REVIEW
+
+
+@pytest.mark.parametrize(
+    ("candidates", "expected_refund_status", "expected_payment_status"),
+    [
+        ("zero", RefundStatus.UNKNOWN, PaymentStatus.REFUND_PENDING),
+        ("two", RefundStatus.MANUAL_REVIEW, PaymentStatus.MANUAL_REVIEW),
+        ("failed", RefundStatus.FAILED, PaymentStatus.MANUAL_REVIEW),
+        ("incomplete", RefundStatus.UNKNOWN, PaymentStatus.REFUND_PENDING),
+    ],
+)
+@pytest.mark.asyncio
+async def test_refund_reconciliation_non_success_outcomes(
+    candidates: str,
+    expected_refund_status: RefundStatus,
+    expected_payment_status: PaymentStatus,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, refund, operation = await make_unknown_refund_operation()
+    exact = reconciliation_candidate(context, operation)
+    values: tuple[ProviderOperationTransaction, ...]
+    if candidates == "zero":
+        values = ()
+    elif candidates == "two":
+        values = (exact, reconciliation_candidate(context, operation))
+    elif candidates == "failed":
+        values = (
+            reconciliation_candidate(context, operation, status=ProviderOperationState.FAILED),
+        )
+    else:
+        values = (
+            reconciliation_candidate(context, operation, status=ProviderOperationState.INCOMPLETE),
+        )
+    provider = ReconciliationProvider(values)
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored_refund = await db.get(Refund, refund.id)
+        assert payment is not None and payment.status == expected_payment_status
+        assert stored_refund is not None and stored_refund.status == expected_refund_status
+
+
+@pytest.mark.asyncio
+async def test_refund_response_loss_recovers_by_get_without_second_post() -> None:
+    context, capture, refund, operation, _ = await make_refund_operation_context()
+    refund_uid = str(uuid4())
+    methods: list[str] = []
+    request_ids: list[str] = []
+
+    def lost_response(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        request_ids.append(request.headers["RequestID"])
+        raise httpx.ReadTimeout("response lost", request=request)
+
+    no_http_retry = context.settings.model_copy(update={"payment_max_retries": 0})
+    async with PaymentHttpClient(
+        settings=no_http_retry, transport=httpx.MockTransport(lost_response)
+    ) as http_client:
+        async with SessionFactory() as db:
+            await PaymentSettlementProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=no_http_retry,
+                http_client=http_client,
+                operation_id=operation.id,
+            ).process_next()
+
+    def provider_truth(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        return httpx.Response(
+            200,
+            json={
+                "transactions": [refund_success_response(operation, uid=refund_uid)["transaction"]]
+            },
+        )
+
+    async with PaymentHttpClient(
+        settings=context.settings, transport=httpx.MockTransport(provider_truth)
+    ) as http_client:
+        async with SessionFactory() as db:
+            await PaymentReconciliationProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                http_client=http_client,
+                operation_id=operation.id,
+            ).process_next()
+
+    assert methods == ["POST", "GET"]
+    assert request_ids == [operation.request_id]
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored_refund = await db.get(Refund, refund.id)
+        stored_operation = await db.get(PaymentProviderOperation, operation.id)
+        captures = await db.scalar(
+            select(func.count(PaymentProviderOperation.id)).where(
+                PaymentProviderOperation.payment_id == context.payment_id,
+                PaymentProviderOperation.operation_type == PaymentProviderOperationType.CAPTURE,
+                PaymentProviderOperation.status == PaymentProviderOperationStatus.SUCCEEDED,
+            )
+        )
+        assert captures == 1
+        assert payment is not None and payment.status == PaymentStatus.REFUNDED
+        assert stored_refund is not None and stored_refund.status == RefundStatus.SUCCEEDED
+        assert stored_operation is not None
+        assert stored_operation.provider_operation_id == refund_uid
+        assert stored_operation.parent_provider_transaction_id == capture.provider_operation_id

@@ -421,12 +421,10 @@ async def test_transaction_uid_status_uses_gateway_v3_and_normalizes_success() -
 
 
 @pytest.mark.asyncio
-async def test_refund_remains_unimplemented_and_webhook_signature_is_required() -> None:
+async def test_webhook_signature_is_required() -> None:
     provider = BePaidPaymentProvider(
         account=account(), credentials=credentials(), settings=bepaid_settings()
     )
-    with pytest.raises(ProviderCapabilityError):
-        await provider.refund(provider_payment_id=TOKEN, amount_minor=1000, request_id="refund")
     with pytest.raises(ProviderAuthenticationError):
         provider.verify_and_parse_webhook(b"{}", "signature")
 
@@ -503,6 +501,150 @@ async def perform_financial_operation(provider: BePaidPaymentProvider, operation
     if operation_type == "capture":
         return await provider.capture(**arguments)
     return await provider.void_authorization(**arguments)
+
+
+async def perform_refund(provider: BePaidPaymentProvider):
+    return await provider.refund(
+        parent_provider_transaction_id=AUTHORIZATION_UID,
+        amount_minor=1000,
+        currency="BYN",
+        tracking_id=OPERATION_TRACKING_ID,
+        request_id=OPERATION_REQUEST_ID,
+        reason="Customer request",
+    )
+
+
+@pytest.mark.asyncio
+async def test_refund_uses_documented_gateway_contract_and_maps_success() -> None:
+    captured: httpx.Request | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured
+        captured = request
+        return httpx.Response(200, json=financial_response("refund"))
+
+    settings = bepaid_settings(payment_max_retries=0)
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(handler)
+    ) as client:
+        result = await perform_refund(
+            BePaidPaymentProvider(
+                account=account(), credentials=credentials(), settings=settings, http_client=client
+            )
+        )
+
+    assert captured is not None
+    assert captured.method == "POST"
+    assert captured.url == "https://gateway.bepaid.by/transactions/refunds"
+    assert captured.headers["X-API-Version"] == "3"
+    assert captured.headers["RequestID"] == OPERATION_REQUEST_ID
+    expected_basic = base64.b64encode(f"{SHOP_ID}:{SECRET_KEY}".encode()).decode()
+    assert captured.headers["Authorization"] == f"Basic {expected_basic}"
+    assert json.loads(captured.content) == {
+        "request": {
+            "parent_uid": AUTHORIZATION_UID,
+            "amount": 1000,
+            "reason": "Customer request",
+        }
+    }
+    assert result.outcome == ProviderOperationOutcome.SUCCEEDED
+    assert result.provider_operation_id == OPERATION_UID
+    assert result.refunded_amount_minor == 1000
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("type", "payment"),
+        ("parent_uid", "wrong-parent"),
+        ("amount", 1001),
+        ("currency", "USD"),
+        ("test", False),
+        ("shop_id", "wrong-shop"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_refund_response_identity_mismatch_is_unknown(field: str, bad_value: object) -> None:
+    settings = bepaid_settings(payment_max_retries=0)
+    async with PaymentHttpClient(
+        settings=settings,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json=financial_response("refund", **{field: bad_value}))
+        ),
+    ) as client:
+        result = await perform_refund(
+            BePaidPaymentProvider(
+                account=account(), credentials=credentials(), settings=settings, http_client=client
+            )
+        )
+    assert result.outcome == ProviderOperationOutcome.UNKNOWN
+    assert result.provider_operation_id is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, content=b"not-json", headers={"Content-Type": "application/json"}),
+        httpx.Response(200, json={"transaction": {"status": "successful"}}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_malformed_refund_response_is_unknown(response: httpx.Response) -> None:
+    settings = bepaid_settings(payment_max_retries=0)
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(lambda _: response)
+    ) as client:
+        result = await perform_refund(
+            BePaidPaymentProvider(
+                account=account(), credentials=credentials(), settings=settings, http_client=client
+            )
+        )
+    assert result.outcome == ProviderOperationOutcome.UNKNOWN
+
+
+@pytest.mark.parametrize("http_rejection", [False, True])
+@pytest.mark.asyncio
+async def test_refund_definitive_rejection_is_mapped_safely(http_rejection: bool) -> None:
+    response = (
+        httpx.Response(409, json={"message": "transaction can't be refunded"})
+        if http_rejection
+        else httpx.Response(200, json=financial_response("refund", status="failed", code="F.0105"))
+    )
+    settings = bepaid_settings(payment_max_retries=0)
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(lambda _: response)
+    ) as client:
+        result = await perform_refund(
+            BePaidPaymentProvider(
+                account=account(), credentials=credentials(), settings=settings, http_client=client
+            )
+        )
+    assert result.outcome == ProviderOperationOutcome.REJECTED
+    assert "can't be refunded" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_refund_timeout_is_unknown_and_reuses_request_id(capsys) -> None:
+    request_ids: list[str] = []
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        request_ids.append(request.headers["RequestID"])
+        raise httpx.ReadTimeout("response lost", request=request)
+
+    settings = bepaid_settings(payment_max_retries=2)
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(timeout)
+    ) as client:
+        result = await perform_refund(
+            BePaidPaymentProvider(
+                account=account(), credentials=credentials(), settings=settings, http_client=client
+            )
+        )
+    assert result.outcome == ProviderOperationOutcome.UNKNOWN
+    assert request_ids == [OPERATION_REQUEST_ID] * 3
+    output = capsys.readouterr().out
+    assert SECRET_KEY not in output
+    assert "Authorization" not in output
 
 
 @pytest.mark.parametrize("operation_type", ["capture", "void"])

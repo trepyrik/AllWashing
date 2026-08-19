@@ -84,12 +84,21 @@ class FakePaymentProvider:
         )
 
     async def refund(
-        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+        self,
+        *,
+        parent_provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
+        reason: str,
     ) -> RefundResult:
         return RefundResult(
-            success=True,
+            outcome=ProviderOperationOutcome.SUCCEEDED,
             provider_request_id=f"fake-request-{request_id}",
-            provider_refund_id=f"fake-refund-{provider_payment_id}",
+            provider_operation_id=f"fake-refund-{parent_provider_transaction_id}",
+            provider_status="successful",
+            refunded_amount_minor=amount_minor,
         )
 
     async def get_payment_status(

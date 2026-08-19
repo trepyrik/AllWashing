@@ -122,16 +122,20 @@ class PaymentStateMachine:
         db: AsyncSession,
     ) -> bool:
         """Apply only a proven settlement result, including narrowly guarded repair."""
-        expected = (
-            PaymentStatus.CAPTURE_PENDING
-            if operation_type == PaymentProviderOperationType.CAPTURE
-            else PaymentStatus.CANCEL_PENDING
-        )
-        target = (
-            PaymentStatus.PAID
-            if operation_type == PaymentProviderOperationType.CAPTURE
-            else PaymentStatus.CANCELLED
-        )
+        expected, target = {
+            PaymentProviderOperationType.CAPTURE: (
+                PaymentStatus.CAPTURE_PENDING,
+                PaymentStatus.PAID,
+            ),
+            PaymentProviderOperationType.VOID: (
+                PaymentStatus.CANCEL_PENDING,
+                PaymentStatus.CANCELLED,
+            ),
+            PaymentProviderOperationType.REFUND: (
+                PaymentStatus.REFUND_PENDING,
+                PaymentStatus.REFUNDED,
+            ),
+        }[operation_type]
         if payment.status == target:
             return False
         if payment.status == expected:

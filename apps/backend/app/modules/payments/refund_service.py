@@ -9,17 +9,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.correlation import current_or_create_request_id
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.modules.audit.service import add_audit
-from app.modules.payment_accounts.models import PaymentProviderAccount, PaymentProviderAccountStatus
+from app.modules.payment_accounts.models import (
+    PaymentProviderAccount,
+    PaymentProviderAccountMode,
+    PaymentProviderAccountStatus,
+)
 from app.modules.payments.invariants import validate_refund_amount
 from app.modules.payments.models import (
     PaymentProviderOperation,
     PaymentProviderOperationStatus,
     PaymentProviderOperationType,
+    PaymentReconciliationStatus,
     PaymentStatus,
     PaymentTransaction,
     Refund,
     RefundStatus,
 )
+from app.modules.payments.provider_operations import enqueue_refund_provider_operation
 from app.modules.payments.schemas import RefundCreate
 from app.modules.payments.state_machine import PaymentStateMachine
 from app.modules.users.models import User, UserRole
@@ -94,6 +100,8 @@ def _validate_capture_binding(
     if (
         account is None
         or account.status != PaymentProviderAccountStatus.ACTIVE
+        or account.provider != "bepaid"
+        or account.provider_mode != PaymentProviderAccountMode.SANDBOX
         or payment.provider_account_id != account.id
         or payment.company_id != account.company_id
         or payment.provider != account.provider
@@ -236,6 +244,13 @@ async def create_full_refund(
                 actor_user_id=actor.id,
                 data=audit_data,
             )
+        await enqueue_refund_provider_operation(
+            db,
+            payment=payment,
+            refund=refund,
+            capture=capture,
+            actor_user_id=actor.id,
+        )
     return refund
 
 
@@ -248,6 +263,11 @@ async def cancel_refund(
     _require_refund_admin(actor)
     request_id = current_or_create_request_id()
     async with db.begin():
+        operation = await db.scalar(
+            select(PaymentProviderOperation)
+            .where(PaymentProviderOperation.refund_id == refund_id)
+            .with_for_update()
+        )
         refund = await db.scalar(select(Refund).where(Refund.id == refund_id).with_for_update())
         if refund is None:
             raise NotFoundError("refund_not_found", "Refund not found")
@@ -255,6 +275,16 @@ async def cancel_refund(
             raise ConflictError(
                 "refund_cancellation_forbidden",
                 "Only a pre-provider approved refund can be cancelled",
+            )
+        if operation is not None and (
+            operation.status != PaymentProviderOperationStatus.PENDING
+            or operation.attempt_count != 0
+            or operation.processing_started_at is not None
+            or operation.claim_token is not None
+        ):
+            raise ConflictError(
+                "refund_cancellation_forbidden",
+                "Refund provider execution has already started",
             )
         payment = await db.scalar(
             select(PaymentTransaction)
@@ -268,6 +298,14 @@ async def cancel_refund(
         refund.status = RefundStatus.CANCELLED
         refund.cancelled_at = now
         refund.updated_at = now
+        if operation is not None:
+            operation.status = PaymentProviderOperationStatus.CANCELLED
+            operation.available_at = None
+            operation.completed_at = now
+            operation.reconciliation_status = PaymentReconciliationStatus.RESOLVED
+            operation.next_reconciliation_at = None
+            operation.last_error_code = "refund_cancelled_before_provider"
+            operation.updated_at = now
         add_audit(
             db,
             event_type="payment_refund_cancelled",

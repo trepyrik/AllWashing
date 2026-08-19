@@ -5,7 +5,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, NoReturn
+from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -282,9 +282,36 @@ class BePaidPaymentProvider:
         )
 
     async def refund(
-        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+        self,
+        *,
+        parent_provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
+        reason: str,
     ) -> RefundResult:
-        self._unsupported()
+        if currency != "BYN" or not reason or len(reason) > 255:
+            raise ProviderValidationError()
+        result = await self._execute_financial_operation(
+            operation_type="refund",
+            provider_transaction_id=parent_provider_transaction_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            tracking_id=tracking_id,
+            request_id=request_id,
+            reason=reason,
+        )
+        return RefundResult(
+            outcome=result.outcome,
+            code=result.code,
+            provider_request_id=result.provider_request_id,
+            provider_operation_id=result.provider_operation_id,
+            provider_status=result.provider_status,
+            refunded_amount_minor=(
+                amount_minor if result.outcome == ProviderOperationOutcome.SUCCEEDED else None
+            ),
+        )
 
     def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent:
         self._verify_content_signature(raw_body, signature)
@@ -352,10 +379,6 @@ class BePaidPaymentProvider:
         ) as exc:
             raise ProviderAuthenticationError() from exc
 
-    @staticmethod
-    def _unsupported() -> NoReturn:
-        raise ProviderCapabilityError()
-
     async def _execute_financial_operation(
         self,
         *,
@@ -365,29 +388,33 @@ class BePaidPaymentProvider:
         currency: str,
         tracking_id: str,
         request_id: str,
+        reason: str | None = None,
     ) -> "_FinancialOperationResult":
         if (
-            operation_type not in {"capture", "void"}
+            operation_type not in {"capture", "void", "refund"}
             or not provider_transaction_id
             or amount_minor <= 0
             or len(currency) != 3
             or not tracking_id
             or not request_id
+            or (operation_type == "refund" and not reason)
         ):
             raise ProviderValidationError()
+        request_data: dict[str, object] = {
+            "parent_uid": provider_transaction_id,
+            "amount": amount_minor,
+        }
+        if operation_type == "refund":
+            request_data["reason"] = reason or ""
+        else:
+            request_data["tracking_id"] = tracking_id
         try:
             response = await self._request(
                 "POST",
                 f"{BEPAID_GATEWAY_API_URL}/transactions/{operation_type}s",
                 request_id=request_id,
                 headers=self._headers(BEPAID_GATEWAY_API_VERSION),
-                json_body={
-                    "request": {
-                        "parent_uid": provider_transaction_id,
-                        "amount": amount_minor,
-                        "tracking_id": tracking_id,
-                    }
-                },
+                json_body={"request": request_data},
                 idempotency_key=request_id,
                 idempotency_header="RequestID",
             )
@@ -398,7 +425,7 @@ class BePaidPaymentProvider:
                 provider_request_id=exc.provider_request_id,
             )
         except ProviderError as exc:
-            if not exc.ambiguous:
+            if not exc.ambiguous and operation_type != "refund":
                 raise
             return _FinancialOperationResult(
                 outcome=ProviderOperationOutcome.UNKNOWN,
@@ -415,7 +442,7 @@ class BePaidPaymentProvider:
                 tracking_id=tracking_id,
             )
         except ProviderError as exc:
-            if not exc.ambiguous:
+            if not exc.ambiguous and operation_type != "refund":
                 raise
             return _FinancialOperationResult(
                 outcome=ProviderOperationOutcome.UNKNOWN,
@@ -476,7 +503,7 @@ class BePaidPaymentProvider:
             or transaction.get("parent_uid") != provider_transaction_id
             or response_amount != amount_minor
             or transaction.get("currency") != currency
-            or transaction.get("tracking_id") != tracking_id
+            or (operation_type != "refund" and transaction.get("tracking_id") != tracking_id)
             or transaction.get("test") is not True
         ):
             raise ProviderValidationError(provider_request_id=response.provider_request_id)
