@@ -2,6 +2,7 @@ from app.core.config import Settings, get_settings
 from app.integrations.payment_provider.base import PaymentProvider
 from app.integrations.payment_provider.bepaid import BePaidPaymentProvider
 from app.integrations.payment_provider.fake import FakePaymentProvider
+from app.integrations.payment_provider.http import PaymentHttpClient
 from app.modules.payment_accounts.credentials import BePaidCredentials, PaymentCredentialResolver
 from app.modules.payment_accounts.errors import (
     PaymentAccountEnvironmentMismatch,
@@ -25,6 +26,7 @@ async def get_payment_provider_for_account(
     credential_resolver: PaymentCredentialResolver,
     *,
     settings: Settings | None = None,
+    http_client: PaymentHttpClient | None = None,
 ) -> PaymentProvider:
     config = settings or get_settings()
     if account.provider != config.payment_provider or account.provider_mode != runtime_account_mode(
@@ -46,6 +48,7 @@ async def get_payment_provider_for_account(
             account=account,
             credentials=credentials,
             settings=config,
+            http_client=http_client,
         )
     raise RuntimeError("Configured payment provider adapter is unavailable")
 

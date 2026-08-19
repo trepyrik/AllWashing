@@ -23,6 +23,7 @@ from app.integrations.payment_provider.errors import ProviderTimeoutError
 from app.integrations.payment_provider.fake import FakePaymentProvider, sign_fake_webhook
 from app.integrations.payment_provider.http import PaymentHttpClient
 from app.main import app
+from app.modules.audit.models import AuditLog
 from app.modules.car_washes.models import (
     CarWash,
     Company,
@@ -53,9 +54,22 @@ from app.modules.payment_accounts.models import (
 )
 from app.modules.payment_accounts.resolver import PaymentAccountResolver
 from app.modules.payment_accounts.service import make_default_account
-from app.modules.payments.models import PaymentEvent, PaymentStatus, PaymentTransaction
+from app.modules.payments.models import (
+    PaymentEvent,
+    PaymentProviderOperation,
+    PaymentProviderOperationStatus,
+    PaymentProviderOperationType,
+    PaymentStatus,
+    PaymentTransaction,
+)
+from app.modules.payments.provider_operations import (
+    execute_capture,
+    execute_void,
+    provider_operation_request_id,
+)
 from app.modules.payments.schemas import PaymentCreate
 from app.modules.payments.service import create_payment, get_payment
+from app.modules.payments.state_machine import PaymentStateMachine
 from app.modules.payments.webhook_router import get_bepaid_webhook_credential_resolver
 from app.modules.payments.webhook_service import process_webhook
 from app.modules.reservations.models import StationReservation
@@ -298,6 +312,7 @@ class BePaidWebhookContext:
     payment_id: UUID
     credentials: BePaidCredentials
     resolver: InMemoryPaymentCredentialResolver
+    settings: Settings
     private_key: rsa.RSAPrivateKey
     transaction_uid: str
 
@@ -382,6 +397,7 @@ async def make_bepaid_webhook_context() -> BePaidWebhookContext:
         payment_id=response.payment_id,
         credentials=credentials,
         resolver=resolver,
+        settings=settings,
         private_key=private_key,
         transaction_uid=str(uuid4()),
     )
@@ -1000,29 +1016,19 @@ async def test_unverified_webhook_cannot_start_equipment() -> None:
 
 
 @pytest.mark.asyncio
-async def test_equipment_success_failure_capture_failure_and_access_control() -> None:
+async def test_equipment_success_and_failure_defer_settlement_and_enforce_access() -> None:
     domain = await make_domain()
     _, payment = await reserve_and_pay(domain)
     async with SessionFactory() as db:
         await authorize(db, payment)
         equipment = FakeEquipmentProvider()
-        assert (
-            await process_available_commands(
-                db, equipment_provider=equipment, payment_provider=FakePaymentProvider()
-            )
-            >= 1
-        )
-        assert (
-            await process_available_commands(
-                db, equipment_provider=equipment, payment_provider=FakePaymentProvider()
-            )
-            == 0
-        )
+        assert await process_available_commands(db, equipment_provider=equipment) >= 1
+        assert await process_available_commands(db, equipment_provider=equipment) == 0
         stored = await db.get(PaymentTransaction, payment.id)
         command = await db.scalar(
             select(EquipmentCommand).join(WashSession).where(WashSession.payment_id == payment.id)
         )
-        assert stored is not None and stored.status == PaymentStatus.PAID
+        assert stored is not None and stored.status == PaymentStatus.CAPTURE_PENDING
         assert command is not None and command.status == EquipmentCommandStatus.EXECUTED
         with pytest.raises(ForbiddenError):
             await get_payment(db, payment_id=payment.id, user=domain.users[1])
@@ -1043,10 +1049,9 @@ async def test_equipment_success_failure_capture_failure_and_access_control() ->
         await process_available_commands(
             db,
             equipment_provider=FakeEquipmentProvider("station_busy"),
-            payment_provider=FakePaymentProvider(),
         )
         stored = await db.get(PaymentTransaction, busy_payment.id)
-        assert stored is not None and stored.status == PaymentStatus.CANCELLED
+        assert stored is not None and stored.status == PaymentStatus.CANCEL_PENDING
 
     domain = await make_domain()
     _, capture_payment = await reserve_and_pay(domain)
@@ -1055,13 +1060,12 @@ async def test_equipment_success_failure_capture_failure_and_access_control() ->
         await process_available_commands(
             db,
             equipment_provider=FakeEquipmentProvider(),
-            payment_provider=FakePaymentProvider(capture_succeeds=False),
         )
         stored = await db.get(PaymentTransaction, capture_payment.id)
         session = await db.scalar(
             select(WashSession).where(WashSession.payment_id == capture_payment.id)
         )
-        assert stored is not None and stored.status == PaymentStatus.MANUAL_REVIEW
+        assert stored is not None and stored.status == PaymentStatus.CAPTURE_PENDING
         assert session is not None and session.status == WashSessionStatus.STARTED
 
 
@@ -1098,13 +1102,12 @@ async def test_full_api_fake_flow_has_no_duplicate_side_effects() -> None:
                 await process_available_commands(
                     db,
                     equipment_provider=FakeEquipmentProvider(),
-                    payment_provider=FakePaymentProvider(),
                 )
                 >= 1
             )
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             final_payment = await client.get(f"/api/v1/payments/{payment_id}")
-            assert final_payment.json()["status"] == "PAID"
+            assert final_payment.json()["status"] == "CAPTURE_PENDING"
         async with SessionFactory() as db:
             session = await db.scalar(
                 select(WashSession).where(WashSession.payment_id == payment_id)
@@ -1149,3 +1152,436 @@ async def test_full_api_fake_flow_has_no_duplicate_side_effects() -> None:
             )
     finally:
         app.dependency_overrides.clear()
+
+
+async def prepare_bepaid_operation(
+    context: BePaidWebhookContext,
+    operation_type: PaymentProviderOperationType,
+    *,
+    trusted_authorization: bool = True,
+) -> None:
+    if trusted_authorization:
+        response = await post_bepaid_webhook(context, bepaid_webhook_body(context))
+        assert response.status_code == 200
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None
+        if not trusted_authorization:
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=PaymentStatus.CUSTOMER_ACTION_REQUIRED,
+                new_status=PaymentStatus.AUTHORIZED,
+                db=db,
+            )
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=PaymentStatus.AUTHORIZED,
+                new_status=PaymentStatus.EQUIPMENT_START_PENDING,
+                db=db,
+            )
+        if operation_type == PaymentProviderOperationType.CAPTURE:
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=PaymentStatus.EQUIPMENT_START_PENDING,
+                new_status=PaymentStatus.EQUIPMENT_STARTED,
+                db=db,
+            )
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=PaymentStatus.EQUIPMENT_STARTED,
+                new_status=PaymentStatus.CAPTURE_PENDING,
+                db=db,
+            )
+        else:
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=PaymentStatus.EQUIPMENT_START_PENDING,
+                new_status=PaymentStatus.CANCEL_PENDING,
+                db=db,
+            )
+        await db.commit()
+
+
+def successful_operation_handler(
+    operation_type: PaymentProviderOperationType,
+    *,
+    request_ids: list[str] | None = None,
+):
+    operation_uid = str(uuid4())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)["request"]
+        if request_ids is not None:
+            request_ids.append(request.headers["RequestID"])
+        return httpx.Response(
+            200,
+            json={
+                "transaction": {
+                    "uid": operation_uid,
+                    "type": operation_type.value.lower(),
+                    "status": "successful",
+                    "parent_uid": body["parent_uid"],
+                    "amount": body["amount"],
+                    "currency": "BYN",
+                    "tracking_id": body["tracking_id"],
+                    "test": True,
+                    "code": "S.0000",
+                }
+            },
+        )
+
+    return handler
+
+
+async def execute_bepaid_operation(
+    db,
+    context: BePaidWebhookContext,
+    operation_type: PaymentProviderOperationType,
+    http_client: PaymentHttpClient,
+) -> PaymentProviderOperation:
+    function = (
+        execute_capture if operation_type == PaymentProviderOperationType.CAPTURE else execute_void
+    )
+    return await function(
+        db,
+        payment_id=context.payment_id,
+        credential_resolver=context.resolver,
+        settings=context.settings,
+        http_client=http_client,
+    )
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "expected_payment_status", "audit_suffix"),
+    [
+        (PaymentProviderOperationType.CAPTURE, PaymentStatus.PAID, "capture"),
+        (PaymentProviderOperationType.VOID, PaymentStatus.CANCELLED, "void"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_bepaid_operation_is_durable_idempotent_and_transitions_via_state_machine(
+    operation_type: PaymentProviderOperationType,
+    expected_payment_status: PaymentStatus,
+    audit_suffix: str,
+) -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, operation_type)
+    request_ids: list[str] = []
+    async with PaymentHttpClient(
+        settings=context.settings,
+        transport=httpx.MockTransport(
+            successful_operation_handler(operation_type, request_ids=request_ids)
+        ),
+    ) as http_client:
+        for _ in range(10):
+            async with SessionFactory() as db:
+                operation = await execute_bepaid_operation(db, context, operation_type, http_client)
+
+    expected_request_id = provider_operation_request_id(context.payment_id, operation_type)
+    assert request_ids == [expected_request_id]
+    assert operation.request_id == expected_request_id
+    assert operation.status == PaymentProviderOperationStatus.SUCCEEDED
+    assert operation.attempt_count == 1
+    assert operation.provider_operation_id is not None
+    opposite = (
+        execute_void if operation_type == PaymentProviderOperationType.CAPTURE else execute_capture
+    )
+    async with SessionFactory() as db:
+        with pytest.raises(ConflictError, match="different financial operation"):
+            await opposite(
+                db,
+                payment_id=context.payment_id,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+            )
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None and payment.status == expected_payment_status
+        stored = list(
+            (
+                await db.scalars(
+                    select(PaymentProviderOperation).where(
+                        PaymentProviderOperation.payment_id == context.payment_id
+                    )
+                )
+            ).all()
+        )
+        assert len(stored) == 1
+        events = set(
+            (
+                await db.scalars(
+                    select(AuditLog.event_type).where(AuditLog.entity_id == operation.id)
+                )
+            ).all()
+        )
+        assert f"payment_{audit_suffix}_requested" in events
+        assert f"payment_{audit_suffix}_succeeded" in events
+
+
+@pytest.mark.parametrize("operation_type", list(PaymentProviderOperationType))
+@pytest.mark.asyncio
+async def test_unknown_operation_survives_restart_and_retries_same_request_id(
+    operation_type: PaymentProviderOperationType,
+) -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, operation_type)
+    request_ids: list[str] = []
+    no_retry_settings = context.settings.model_copy(update={"payment_max_retries": 0})
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        request_ids.append(request.headers["RequestID"])
+        raise httpx.ReadTimeout("response lost", request=request)
+
+    async with PaymentHttpClient(
+        settings=no_retry_settings, transport=httpx.MockTransport(timeout)
+    ) as first_client:
+        async with SessionFactory() as db:
+            first = await execute_bepaid_operation(db, context, operation_type, first_client)
+    assert first.status == PaymentProviderOperationStatus.UNKNOWN
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        expected_pending = (
+            PaymentStatus.CAPTURE_PENDING
+            if operation_type == PaymentProviderOperationType.CAPTURE
+            else PaymentStatus.CANCEL_PENDING
+        )
+        assert payment is not None and payment.status == expected_pending
+
+    async with PaymentHttpClient(
+        settings=no_retry_settings,
+        transport=httpx.MockTransport(
+            successful_operation_handler(operation_type, request_ids=request_ids)
+        ),
+    ) as restarted_client:
+        async with SessionFactory() as restarted_db:
+            retried = await execute_bepaid_operation(
+                restarted_db, context, operation_type, restarted_client
+            )
+    assert retried.status == PaymentProviderOperationStatus.SUCCEEDED
+    assert retried.attempt_count == 2
+    assert request_ids == [retried.request_id, retried.request_id]
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "expected_failure_code"),
+    [
+        (
+            PaymentProviderOperationType.CAPTURE,
+            "capture_rejected_after_service_delivery",
+        ),
+        (PaymentProviderOperationType.VOID, "authorization_void_rejected"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_definitive_provider_rejection_goes_to_manual_review(
+    operation_type: PaymentProviderOperationType, expected_failure_code: str
+) -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, operation_type)
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)["request"]
+        return httpx.Response(
+            200,
+            json={
+                "transaction": {
+                    "uid": str(uuid4()),
+                    "type": operation_type.value.lower(),
+                    "status": "failed",
+                    "parent_uid": body["parent_uid"],
+                    "amount": body["amount"],
+                    "currency": "BYN",
+                    "tracking_id": body["tracking_id"],
+                    "test": True,
+                    "code": "F.3001",
+                }
+            },
+        )
+
+    async with PaymentHttpClient(
+        settings=context.settings, transport=httpx.MockTransport(reject)
+    ) as client:
+        async with SessionFactory() as db:
+            operation = await execute_bepaid_operation(db, context, operation_type, client)
+    assert operation.status == PaymentProviderOperationStatus.FAILED
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert payment.failure_code == expected_failure_code
+
+
+@pytest.mark.asyncio
+async def test_operation_requires_trusted_authorization_uid_and_correct_business_state() -> None:
+    missing_uid = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(
+        missing_uid,
+        PaymentProviderOperationType.CAPTURE,
+        trusted_authorization=False,
+    )
+    async with SessionFactory() as db:
+        with pytest.raises(ConflictError, match="trusted authorization"):
+            await execute_capture(
+                db,
+                payment_id=missing_uid.payment_id,
+                credential_resolver=missing_uid.resolver,
+                settings=missing_uid.settings,
+            )
+
+    before_start = await make_bepaid_webhook_context()
+    response = await post_bepaid_webhook(before_start, bepaid_webhook_body(before_start))
+    assert response.status_code == 200
+    async with SessionFactory() as db:
+        with pytest.raises(ConflictError, match="does not allow capture"):
+            await execute_capture(
+                db,
+                payment_id=before_start.payment_id,
+                credential_resolver=before_start.resolver,
+                settings=before_start.settings,
+            )
+        with pytest.raises(ConflictError, match="does not allow void"):
+            await execute_void(
+                db,
+                payment_id=before_start.payment_id,
+                credential_resolver=before_start.resolver,
+                settings=before_start.settings,
+            )
+
+
+@pytest.mark.parametrize(
+    "account_status",
+    [PaymentProviderAccountStatus.SUSPENDED, PaymentProviderAccountStatus.DISABLED],
+)
+@pytest.mark.asyncio
+async def test_operation_rejects_inactive_bound_account(
+    account_status: PaymentProviderAccountStatus,
+) -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, PaymentProviderOperationType.CAPTURE)
+    async with SessionFactory() as db:
+        account = await db.get(PaymentProviderAccount, context.domain.account.id)
+        assert account is not None
+        account.status = account_status
+        await db.commit()
+    async with SessionFactory() as db:
+        with pytest.raises(ConflictError):
+            await execute_capture(
+                db,
+                payment_id=context.payment_id,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+            )
+
+
+@pytest.mark.parametrize("binding_failure", ["merchant", "production"])
+@pytest.mark.asyncio
+async def test_operation_rejects_changed_merchant_or_production_account(
+    binding_failure: str,
+) -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, PaymentProviderOperationType.CAPTURE)
+    async with SessionFactory() as db:
+        account = await db.get(PaymentProviderAccount, context.domain.account.id)
+        assert account is not None
+        if binding_failure == "merchant":
+            account.external_merchant_id = f"changed-{uuid4()}"
+        else:
+            account.provider_mode = PaymentProviderAccountMode.PRODUCTION
+        await db.commit()
+    async with SessionFactory() as db:
+        with pytest.raises(ConflictError):
+            await execute_capture(
+                db,
+                payment_id=context.payment_id,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+            )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_capture_reuses_one_operation_and_request_id() -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, PaymentProviderOperationType.CAPTURE)
+    request_ids: list[str] = []
+    async with PaymentHttpClient(
+        settings=context.settings,
+        transport=httpx.MockTransport(
+            successful_operation_handler(
+                PaymentProviderOperationType.CAPTURE,
+                request_ids=request_ids,
+            )
+        ),
+    ) as client:
+
+        async def capture_once() -> PaymentProviderOperation:
+            async with SessionFactory() as db:
+                return await execute_capture(
+                    db,
+                    payment_id=context.payment_id,
+                    credential_resolver=context.resolver,
+                    settings=context.settings,
+                    http_client=client,
+                )
+
+        results = await asyncio.gather(*(capture_once() for _ in range(10)))
+    assert len({item.id for item in results}) == 1
+    assert len(set(request_ids)) == 1
+    async with SessionFactory() as db:
+        count = await db.scalar(
+            select(func.count(PaymentProviderOperation.id)).where(
+                PaymentProviderOperation.payment_id == context.payment_id
+            )
+        )
+        assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_capture_and_void_cannot_both_proceed() -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, PaymentProviderOperationType.CAPTURE)
+    async with PaymentHttpClient(
+        settings=context.settings,
+        transport=httpx.MockTransport(
+            successful_operation_handler(PaymentProviderOperationType.CAPTURE)
+        ),
+    ) as client:
+
+        async def capture_once():
+            async with SessionFactory() as db:
+                return await execute_capture(
+                    db,
+                    payment_id=context.payment_id,
+                    credential_resolver=context.resolver,
+                    settings=context.settings,
+                    http_client=client,
+                )
+
+        async def void_once():
+            async with SessionFactory() as db:
+                return await execute_void(
+                    db,
+                    payment_id=context.payment_id,
+                    credential_resolver=context.resolver,
+                    settings=context.settings,
+                    http_client=client,
+                )
+
+        results = await asyncio.gather(capture_once(), void_once(), return_exceptions=True)
+    assert sum(isinstance(item, PaymentProviderOperation) for item in results) == 1
+    assert sum(isinstance(item, ConflictError) for item in results) == 1
+    async with SessionFactory() as db:
+        operations = list(
+            (
+                await db.scalars(
+                    select(PaymentProviderOperation).where(
+                        PaymentProviderOperation.payment_id == context.payment_id
+                    )
+                )
+            ).all()
+        )
+        assert len(operations) == 1
+        assert operations[0].operation_type == PaymentProviderOperationType.CAPTURE
+
+
+def test_no_customer_capture_or_void_route_exists() -> None:
+    paths = {path for route in app.routes if (path := getattr(route, "path", None))}
+    assert not any(path.endswith("/capture") or path.endswith("/void") for path in paths)

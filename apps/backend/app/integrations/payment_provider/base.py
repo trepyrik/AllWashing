@@ -13,23 +13,42 @@ class AuthorizationResult:
     customer_action_required: bool = False
 
 
+class ProviderOperationOutcome(StrEnum):
+    SUCCEEDED = "SUCCEEDED"
+    REJECTED = "REJECTED"
+    UNKNOWN = "UNKNOWN"
+
+
 @dataclass(frozen=True)
 class CaptureResult:
-    success: bool
+    outcome: ProviderOperationOutcome
     retryable: bool = False
     code: str | None = None
     message: str | None = None
     provider_request_id: str | None = None
+    provider_operation_id: str | None = None
+    provider_status: str | None = None
     captured_amount_minor: int | None = None
+
+    @property
+    def success(self) -> bool:
+        return self.outcome == ProviderOperationOutcome.SUCCEEDED
 
 
 @dataclass(frozen=True)
 class VoidResult:
-    success: bool
+    outcome: ProviderOperationOutcome
     retryable: bool = False
     code: str | None = None
     message: str | None = None
     provider_request_id: str | None = None
+    provider_operation_id: str | None = None
+    provider_status: str | None = None
+    voided_amount_minor: int | None = None
+
+    @property
+    def success(self) -> bool:
+        return self.outcome == ProviderOperationOutcome.SUCCEEDED
 
 
 @dataclass(frozen=True)
@@ -99,11 +118,23 @@ class PaymentProvider(Protocol):
     ) -> AuthorizationResult: ...
 
     async def capture(
-        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+        self,
+        *,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
     ) -> CaptureResult: ...
 
     async def void_authorization(
-        self, *, provider_payment_id: str, request_id: str
+        self,
+        *,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
     ) -> VoidResult: ...
 
     async def refund(

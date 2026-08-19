@@ -8,11 +8,13 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
     event,
     inspect,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -132,6 +134,80 @@ def prevent_provider_transaction_rebinding(
     history = inspect(target).attrs.provider_transaction_id.history
     if history.has_changes() and any(value is not None for value in history.deleted):
         raise ValueError("Payment provider transaction binding is immutable")
+
+
+class PaymentProviderOperationType(StrEnum):
+    CAPTURE = "CAPTURE"
+    VOID = "VOID"
+
+
+class PaymentProviderOperationStatus(StrEnum):
+    PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+class PaymentProviderOperation(Base):
+    __tablename__ = "payment_provider_operations"
+    __table_args__ = (
+        UniqueConstraint(
+            "payment_id",
+            "operation_type",
+            name="uq_payment_provider_operation_payment_type",
+        ),
+        UniqueConstraint("request_id", name="uq_payment_provider_operation_request_id"),
+        CheckConstraint("amount_minor > 0", name="ck_payment_provider_operation_amount_positive"),
+        Index(
+            "uq_payment_provider_operation_financial_direction",
+            "payment_id",
+            unique=True,
+            postgresql_where=text("operation_type IN ('CAPTURE', 'VOID')"),
+            sqlite_where=text("operation_type IN ('CAPTURE', 'VOID')"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    payment_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payment_transactions.id", ondelete="CASCADE"),
+        index=True,
+    )
+    provider_account_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payment_provider_accounts.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    operation_type: Mapped[PaymentProviderOperationType] = mapped_column(
+        Enum(PaymentProviderOperationType, name="payment_provider_operation_type")
+    )
+    request_id: Mapped[str] = mapped_column(String(36))
+    amount_minor: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3))
+    status: Mapped[PaymentProviderOperationStatus] = mapped_column(
+        Enum(PaymentProviderOperationStatus, name="payment_provider_operation_status"),
+        default=PaymentProviderOperationStatus.PENDING,
+        index=True,
+    )
+    provider_operation_id: Mapped[str | None] = mapped_column(
+        String(160), nullable=True, unique=True
+    )
+    provider_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    payment = relationship("PaymentTransaction")
+    provider_account = relationship("PaymentProviderAccount")
 
 
 class RefundStatus(StrEnum):

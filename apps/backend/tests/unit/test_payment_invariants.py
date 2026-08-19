@@ -5,7 +5,12 @@ from pydantic import ValidationError
 
 from app.core.errors import ConflictError
 from app.modules.payments.invariants import validate_capture_amount, validate_refund_amount
-from app.modules.payments.models import PaymentStatus, PaymentTransaction
+from app.modules.payments.models import (
+    PaymentProviderOperationType,
+    PaymentStatus,
+    PaymentTransaction,
+)
+from app.modules.payments.provider_operations import provider_operation_request_id
 from app.modules.payments.schemas import PaymentCreate
 from app.modules.payments.state_machine import PaymentStateMachine
 
@@ -35,6 +40,21 @@ def test_capture_cannot_exceed_authorized_amount() -> None:
     validate_capture_amount(authorized_amount_minor=1000, capture_amount_minor=1000)
     with pytest.raises(ConflictError, match="authorized amount"):
         validate_capture_amount(authorized_amount_minor=1000, capture_amount_minor=1001)
+
+
+def test_provider_operation_request_ids_are_stable_and_disjoint() -> None:
+    first_payment = uuid4()
+    second_payment = uuid4()
+    capture = provider_operation_request_id(first_payment, PaymentProviderOperationType.CAPTURE)
+    assert capture == provider_operation_request_id(
+        first_payment, PaymentProviderOperationType.CAPTURE
+    )
+    assert capture != provider_operation_request_id(
+        first_payment, PaymentProviderOperationType.VOID
+    )
+    assert capture != provider_operation_request_id(
+        second_payment, PaymentProviderOperationType.CAPTURE
+    )
 
 
 def test_refund_cannot_exceed_captured_refundable_amount() -> None:

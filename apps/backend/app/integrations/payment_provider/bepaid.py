@@ -3,6 +3,7 @@ import binascii
 import hashlib
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -16,6 +17,7 @@ from app.integrations.payment_provider.base import (
     AuthorizationResult,
     CaptureResult,
     PaymentStatusExpectation,
+    ProviderOperationOutcome,
     ProviderPaymentState,
     ProviderPaymentStatus,
     RefundResult,
@@ -25,7 +27,9 @@ from app.integrations.payment_provider.base import (
 from app.integrations.payment_provider.errors import (
     ProviderAuthenticationError,
     ProviderCapabilityError,
+    ProviderError,
     ProviderProtocolError,
+    ProviderRejectedError,
     ProviderValidationError,
 )
 from app.integrations.payment_provider.http import PaymentHttpClient, ProviderHttpResponse
@@ -33,6 +37,7 @@ from app.modules.payment_accounts.credentials import BePaidCredentials
 from app.modules.payment_accounts.models import (
     PaymentProviderAccount,
     PaymentProviderAccountMode,
+    PaymentProviderAccountStatus,
 )
 
 BEPAID_CHECKOUT_API_URL = "https://checkout.bepaid.by/ctp/api/checkouts"
@@ -40,6 +45,15 @@ BEPAID_GATEWAY_API_URL = "https://gateway.bepaid.by"
 BEPAID_CHECKOUT_API_VERSION = "2"
 BEPAID_GATEWAY_API_VERSION = "3"
 BEPAID_ALLOWED_CHECKOUT_HOSTS = frozenset({"checkout.bepaid.by"})
+
+
+@dataclass(frozen=True)
+class _FinancialOperationResult:
+    outcome: ProviderOperationOutcome
+    code: str | None = None
+    provider_request_id: str | None = None
+    provider_operation_id: str | None = None
+    provider_status: str | None = None
 
 
 class BePaidPaymentProvider:
@@ -59,6 +73,7 @@ class BePaidPaymentProvider:
             settings.is_production
             or settings.payment_provider_mode != PaymentProviderMode.SANDBOX
             or account.provider_mode != PaymentProviderAccountMode.SANDBOX
+            or account.status != PaymentProviderAccountStatus.ACTIVE
         ):
             raise ProviderCapabilityError()
         if account.provider != self.name or account.external_merchant_id != credentials.shop_id:
@@ -155,12 +170,60 @@ class BePaidPaymentProvider:
         )
 
     async def capture(
-        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+        self,
+        *,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
     ) -> CaptureResult:
-        self._unsupported()
+        result = await self._execute_financial_operation(
+            operation_type="capture",
+            provider_transaction_id=provider_transaction_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            tracking_id=tracking_id,
+            request_id=request_id,
+        )
+        return CaptureResult(
+            outcome=result.outcome,
+            code=result.code,
+            provider_request_id=result.provider_request_id,
+            provider_operation_id=result.provider_operation_id,
+            provider_status=result.provider_status,
+            captured_amount_minor=(
+                amount_minor if result.outcome == ProviderOperationOutcome.SUCCEEDED else None
+            ),
+        )
 
-    async def void_authorization(self, *, provider_payment_id: str, request_id: str) -> VoidResult:
-        self._unsupported()
+    async def void_authorization(
+        self,
+        *,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
+    ) -> VoidResult:
+        result = await self._execute_financial_operation(
+            operation_type="void",
+            provider_transaction_id=provider_transaction_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            tracking_id=tracking_id,
+            request_id=request_id,
+        )
+        return VoidResult(
+            outcome=result.outcome,
+            code=result.code,
+            provider_request_id=result.provider_request_id,
+            provider_operation_id=result.provider_operation_id,
+            provider_status=result.provider_status,
+            voided_amount_minor=(
+                amount_minor if result.outcome == ProviderOperationOutcome.SUCCEEDED else None
+            ),
+        )
 
     async def refund(
         self, *, provider_payment_id: str, amount_minor: int, request_id: str
@@ -237,6 +300,73 @@ class BePaidPaymentProvider:
     def _unsupported() -> NoReturn:
         raise ProviderCapabilityError()
 
+    async def _execute_financial_operation(
+        self,
+        *,
+        operation_type: str,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
+    ) -> "_FinancialOperationResult":
+        if (
+            operation_type not in {"capture", "void"}
+            or not provider_transaction_id
+            or amount_minor <= 0
+            or len(currency) != 3
+            or not tracking_id
+            or not request_id
+        ):
+            raise ProviderValidationError()
+        try:
+            response = await self._request(
+                "POST",
+                f"{BEPAID_GATEWAY_API_URL}/transactions/{operation_type}s",
+                request_id=request_id,
+                headers=self._headers(BEPAID_GATEWAY_API_VERSION),
+                json_body={
+                    "request": {
+                        "parent_uid": provider_transaction_id,
+                        "amount": amount_minor,
+                        "tracking_id": tracking_id,
+                    }
+                },
+                idempotency_key=request_id,
+                idempotency_header="RequestID",
+            )
+        except (ProviderRejectedError, ProviderValidationError) as exc:
+            return _FinancialOperationResult(
+                outcome=ProviderOperationOutcome.REJECTED,
+                code=exc.code,
+                provider_request_id=exc.provider_request_id,
+            )
+        except ProviderError as exc:
+            if not exc.ambiguous:
+                raise
+            return _FinancialOperationResult(
+                outcome=ProviderOperationOutcome.UNKNOWN,
+                code=exc.code,
+                provider_request_id=exc.provider_request_id,
+            )
+        try:
+            return self._normalize_financial_operation(
+                response,
+                operation_type=operation_type,
+                provider_transaction_id=provider_transaction_id,
+                amount_minor=amount_minor,
+                currency=currency,
+                tracking_id=tracking_id,
+            )
+        except ProviderError as exc:
+            if not exc.ambiguous:
+                raise
+            return _FinancialOperationResult(
+                outcome=ProviderOperationOutcome.UNKNOWN,
+                code=exc.code,
+                provider_request_id=exc.provider_request_id,
+            )
+
     async def _request(
         self,
         method: str,
@@ -245,6 +375,8 @@ class BePaidPaymentProvider:
         request_id: str,
         headers: Mapping[str, str],
         json_body: Mapping[str, object] | None = None,
+        idempotency_key: str | None = None,
+        idempotency_header: str = "Idempotency-Key",
     ) -> ProviderHttpResponse:
         if self._http_client is not None:
             return await self._http_client.request(
@@ -253,6 +385,8 @@ class BePaidPaymentProvider:
                 request_id=request_id,
                 headers=headers,
                 json_body=json_body,
+                idempotency_key=idempotency_key,
+                idempotency_header=idempotency_header,
             )
         async with PaymentHttpClient(settings=self._settings) as client:
             return await client.request(
@@ -261,7 +395,50 @@ class BePaidPaymentProvider:
                 request_id=request_id,
                 headers=headers,
                 json_body=json_body,
+                idempotency_key=idempotency_key,
+                idempotency_header=idempotency_header,
             )
+
+    def _normalize_financial_operation(
+        self,
+        response: ProviderHttpResponse,
+        *,
+        operation_type: str,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+    ) -> "_FinancialOperationResult":
+        transaction = self._object(response.payload, "transaction", response.provider_request_id)
+        operation_id = self._required_string(transaction, "uid", response.provider_request_id)
+        provider_status = self._required_string(transaction, "status", response.provider_request_id)
+        response_amount = transaction.get("amount")
+        if (
+            not isinstance(response_amount, int)
+            or isinstance(response_amount, bool)
+            or transaction.get("type") != operation_type
+            or transaction.get("parent_uid") != provider_transaction_id
+            or response_amount != amount_minor
+            or transaction.get("currency") != currency
+            or transaction.get("tracking_id") != tracking_id
+            or transaction.get("test") is not True
+        ):
+            raise ProviderValidationError(provider_request_id=response.provider_request_id)
+        response_shop_id = transaction.get("shop_id")
+        if response_shop_id is not None and str(response_shop_id) != self._credentials.shop_id:
+            raise ProviderValidationError(provider_request_id=response.provider_request_id)
+        outcome = {
+            "successful": ProviderOperationOutcome.SUCCEEDED,
+            "failed": ProviderOperationOutcome.REJECTED,
+        }.get(provider_status, ProviderOperationOutcome.UNKNOWN)
+        code = transaction.get("code")
+        return _FinancialOperationResult(
+            outcome=outcome,
+            code=code[:80] if isinstance(code, str) else None,
+            provider_request_id=response.provider_request_id,
+            provider_operation_id=operation_id,
+            provider_status=provider_status[:40],
+        )
 
     def _headers(self, api_version: str) -> dict[str, str]:
         raw_credentials = (

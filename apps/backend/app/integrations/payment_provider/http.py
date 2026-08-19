@@ -67,6 +67,7 @@ class PaymentHttpClient:
         headers: Mapping[str, str] | None = None,
         json_body: Mapping[str, object] | None = None,
         idempotency_key: str | None = None,
+        idempotency_header: str = "Idempotency-Key",
     ) -> ProviderHttpResponse:
         normalized_method = method.upper()
         retry_allowed = normalized_method in SAFE_RETRY_METHODS or idempotency_key is not None
@@ -74,7 +75,7 @@ class PaymentHttpClient:
         request_headers = dict(headers or {})
         request_headers["X-Request-ID"] = request_id
         if idempotency_key is not None:
-            request_headers["Idempotency-Key"] = idempotency_key
+            request_headers[idempotency_header] = idempotency_key
 
         for attempt in range(1, attempt_limit + 1):
             try:

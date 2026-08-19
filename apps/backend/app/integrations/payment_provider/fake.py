@@ -9,6 +9,7 @@ from app.core.secrets import fake_payment_webhook_secret
 from app.integrations.payment_provider.base import (
     AuthorizationResult,
     CaptureResult,
+    ProviderOperationOutcome,
     ProviderPaymentState,
     ProviderPaymentStatus,
     RefundResult,
@@ -40,23 +41,46 @@ class FakePaymentProvider:
         )
 
     async def capture(
-        self, *, provider_payment_id: str, amount_minor: int, request_id: str
+        self,
+        *,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
     ) -> CaptureResult:
         if self.capture_succeeds:
             return CaptureResult(
-                success=True,
+                outcome=ProviderOperationOutcome.SUCCEEDED,
                 captured_amount_minor=amount_minor,
                 provider_request_id=f"fake-request-{request_id}",
+                provider_operation_id=f"fake-capture-{provider_transaction_id}",
+                provider_status="successful",
             )
         return CaptureResult(
-            success=False,
+            outcome=ProviderOperationOutcome.REJECTED,
             code="capture_failed",
             message="Fake capture failed",
             provider_request_id=f"fake-request-{request_id}",
+            provider_status="failed",
         )
 
-    async def void_authorization(self, *, provider_payment_id: str, request_id: str) -> VoidResult:
-        return VoidResult(success=True, provider_request_id=f"fake-request-{request_id}")
+    async def void_authorization(
+        self,
+        *,
+        provider_transaction_id: str,
+        amount_minor: int,
+        currency: str,
+        tracking_id: str,
+        request_id: str,
+    ) -> VoidResult:
+        return VoidResult(
+            outcome=ProviderOperationOutcome.SUCCEEDED,
+            provider_request_id=f"fake-request-{request_id}",
+            provider_operation_id=f"fake-void-{provider_transaction_id}",
+            provider_status="successful",
+            voided_amount_minor=amount_minor,
+        )
 
     async def refund(
         self, *, provider_payment_id: str, amount_minor: int, request_id: str
