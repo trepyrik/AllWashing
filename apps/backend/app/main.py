@@ -23,6 +23,7 @@ from app.modules.owner.router import router as owner_router
 from app.modules.payment_accounts.router import admin_router as payment_account_admin_router
 from app.modules.payment_accounts.router import owner_router as payment_account_owner_router
 from app.modules.payments.dev_router import router as payment_dev_router
+from app.modules.payments.refund_router import router as payment_refund_admin_router
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.webhook_router import router as payment_webhook_router
 from app.modules.reservations.router import router as reservations_router
@@ -116,6 +117,7 @@ app.include_router(owner_router, prefix="/api/v1")
 app.include_router(payment_account_admin_router, prefix="/api/v1")
 app.include_router(payment_account_owner_router, prefix="/api/v1")
 app.include_router(payment_webhook_router, prefix="/api/v1")
+app.include_router(payment_refund_admin_router, prefix="/api/v1")
 if not settings.is_production:
     app.include_router(payment_dev_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")

@@ -279,24 +279,81 @@ def prevent_provider_operation_rebinding(
 
 
 class RefundStatus(StrEnum):
-    PENDING = "PENDING"
+    REQUESTED = "REQUESTED"
+    APPROVED = "APPROVED"
+    PROVIDER_PENDING = "PROVIDER_PENDING"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+    CANCELLED = "CANCELLED"
+    MANUAL_REVIEW = "MANUAL_REVIEW"
+
+
+class RefundReasonCode(StrEnum):
+    CUSTOMER_REQUEST = "CUSTOMER_REQUEST"
+    SERVICE_NOT_DELIVERED = "SERVICE_NOT_DELIVERED"
+    SERVICE_QUALITY = "SERVICE_QUALITY"
+    DUPLICATE_CHARGE = "DUPLICATE_CHARGE"
+    OPERATOR_CORRECTION = "OPERATOR_CORRECTION"
+    OTHER = "OTHER"
 
 
 class Refund(Base):
     __tablename__ = "refunds"
-    __table_args__ = (CheckConstraint("amount_minor > 0", name="ck_refund_amount_positive"),)
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="ck_refund_amount_positive"),
+        CheckConstraint("length(currency) = 3", name="ck_refund_currency_length"),
+        Index(
+            "uq_refund_active_full_workflow",
+            "payment_id",
+            unique=True,
+            postgresql_where=text(
+                "status IN ('REQUESTED', 'APPROVED', 'PROVIDER_PENDING', 'UNKNOWN', "
+                "'MANUAL_REVIEW')"
+            ),
+            sqlite_where=text(
+                "status IN ('REQUESTED', 'APPROVED', 'PROVIDER_PENDING', 'UNKNOWN', "
+                "'MANUAL_REVIEW')"
+            ),
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     payment_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("payment_transactions.id"), index=True
+        PGUUID(as_uuid=True),
+        ForeignKey("payment_transactions.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    capture_operation_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payment_provider_operations.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    provider_account_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("payment_provider_accounts.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    requested_by_user_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
     )
     amount_minor: Mapped[int] = mapped_column(Integer)
-    reason: Mapped[str] = mapped_column(String(255))
+    currency: Mapped[str] = mapped_column(String(3))
+    reason_code: Mapped[RefundReasonCode] = mapped_column(
+        Enum(RefundReasonCode, name="refund_reason_code")
+    )
+    reason_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[RefundStatus] = mapped_column(Enum(RefundStatus, name="refund_status"))
     provider_refund_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
@@ -305,6 +362,27 @@ class Refund(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
+
+    payment = relationship("PaymentTransaction")
+    capture_operation = relationship("PaymentProviderOperation")
+    provider_account = relationship("PaymentProviderAccount")
+    requested_by = relationship("User")
+
+
+@event.listens_for(Refund, "before_update")
+def prevent_refund_financial_rebinding(
+    _mapper: object, _connection: object, target: Refund
+) -> None:
+    state = inspect(target)
+    for field in (
+        "payment_id",
+        "capture_operation_id",
+        "provider_account_id",
+        "amount_minor",
+        "currency",
+    ):
+        if state.attrs[field].history.has_changes():
+            raise ValueError("Refund financial binding is immutable")
 
 
 class PaymentEventProcessingStatus(StrEnum):

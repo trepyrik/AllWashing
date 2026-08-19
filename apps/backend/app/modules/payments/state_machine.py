@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -168,3 +169,30 @@ class PaymentStateMachine:
             data={"from": PaymentStatus.MANUAL_REVIEW.value, "to": target.value},
         )
         return True
+
+    @staticmethod
+    def cancel_approved_refund(
+        payment: PaymentTransaction,
+        *,
+        db: AsyncSession,
+        actor_user_id: UUID,
+    ) -> None:
+        """Restore PAID only while a refund is still pre-provider and cancellable."""
+        if payment.status != PaymentStatus.REFUND_PENDING:
+            raise ConflictError(
+                "refund_payment_state_conflict",
+                "Payment is not awaiting refund execution",
+            )
+        now = datetime.now(UTC)
+        payment.status = PaymentStatus.PAID
+        payment.updated_at = now
+        payment.failure_code = None
+        payment.failure_message = None
+        add_audit(
+            db,
+            event_type="payment_refund_payment_restored",
+            entity_type="payment",
+            entity_id=payment.id,
+            actor_user_id=actor_user_id,
+            data={"from": PaymentStatus.REFUND_PENDING.value, "to": PaymentStatus.PAID.value},
+        )
