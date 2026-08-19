@@ -22,7 +22,7 @@ from app.modules.payments.models import (
 )
 from app.modules.reservations.models import StationReservation
 from app.modules.users.models import User
-from app.modules.wash_sessions.models import WashSession
+from app.modules.wash_sessions.models import WashSession, WashSessionTopUp
 
 __all__ = [
     "AuditLog",
@@ -43,5 +43,6 @@ __all__ = [
     "User",
     "WashProgram",
     "WashSession",
+    "WashSessionTopUp",
     "WashStation",
 ]

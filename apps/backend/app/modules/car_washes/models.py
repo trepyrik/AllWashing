@@ -105,6 +105,7 @@ class WashStation(Base):
         Enum(StationStatus, name="station_status"), default=StationStatus.AVAILABLE
     )
     controller_station_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    supports_add_credit: Mapped[bool] = mapped_column(Boolean, default=False)
     active_tariff_version_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tariff_versions.id", ondelete="SET NULL"), nullable=True
     )

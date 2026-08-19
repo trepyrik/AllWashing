@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     payment_reconciliation_base_backoff_seconds: int = Field(default=15, ge=1, le=3600)
     payment_reconciliation_max_backoff_seconds: int = Field(default=3600, ge=1, le=86_400)
     payment_reconciliation_max_age_seconds: int = Field(default=86_400, ge=60, le=604_800)
+    wash_session_top_up_amounts_minor: str = "500,1000,1500,2000"
 
     equipment_provider: str = "fake"
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
@@ -192,6 +193,21 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def top_up_amounts_minor(self) -> tuple[int, ...]:
+        values = tuple(
+            sorted(
+                {
+                    int(item.strip())
+                    for item in self.wash_session_top_up_amounts_minor.split(",")
+                    if item.strip()
+                }
+            )
+        )
+        if not values or any(value <= 0 or value > 1_000_000 for value in values):
+            raise ValueError("Wash-session top-up amounts must be positive minor units")
+        return values
 
     @property
     def is_production(self) -> bool:

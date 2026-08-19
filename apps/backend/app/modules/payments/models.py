@@ -42,6 +42,11 @@ class PaymentStatus(StrEnum):
     MANUAL_REVIEW = "MANUAL_REVIEW"
 
 
+class PaymentPurpose(StrEnum):
+    WASH_START = "WASH_START"
+    SESSION_TOP_UP = "SESSION_TOP_UP"
+
+
 class PaymentTransaction(Base):
     __tablename__ = "payment_transactions"
     __table_args__ = (
@@ -67,8 +72,17 @@ class PaymentTransaction(Base):
     station_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True
     )
-    reservation_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("station_reservations.id"), unique=True
+    reservation_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("station_reservations.id"), unique=True, nullable=True
+    )
+    wash_session_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("wash_sessions.id", use_alter=True),
+        nullable=True,
+        index=True,
+    )
+    purpose: Mapped[PaymentPurpose] = mapped_column(
+        Enum(PaymentPurpose, name="payment_purpose"), default=PaymentPurpose.WASH_START, index=True
     )
     tariff_version_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tariff_versions.id")
