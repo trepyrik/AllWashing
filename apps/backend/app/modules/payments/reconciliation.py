@@ -172,7 +172,7 @@ class PaymentReconciliationProcessor:
                 .with_for_update()
             )
             if payment is None:
-                self._exhaust(operation, None, now, code="reconciliation_payment_missing")
+                await self._exhaust(operation, None, now, code="reconciliation_payment_missing")
                 continue
             refund: Refund | None = None
             capture: PaymentProviderOperation | None = None
@@ -187,7 +187,7 @@ class PaymentReconciliationProcessor:
                         .with_for_update()
                     )
             if self._bounds_exhausted(operation, now):
-                self._exhaust(
+                await self._exhaust(
                     operation,
                     payment,
                     now,
@@ -204,7 +204,7 @@ class PaymentReconciliationProcessor:
                         )
                     _validate_refund_operation_binding(operation, payment, refund, capture)
             except ConflictError:
-                self._security_review(
+                await self._security_review(
                     operation,
                     payment,
                     now,
@@ -228,7 +228,7 @@ class PaymentReconciliationProcessor:
                     )
                 )
             ):
-                self._security_review(
+                await self._security_review(
                     operation,
                     payment,
                     now,
@@ -380,7 +380,7 @@ class PaymentReconciliationProcessor:
                         )
                     _validate_refund_operation_binding(operation, payment, refund, capture)
             except ConflictError:
-                self._security_review(
+                await self._security_review(
                     operation,
                     payment,
                     now,
@@ -390,7 +390,7 @@ class PaymentReconciliationProcessor:
                 )
                 return
             if not _strict_match(candidate, claim):
-                self._security_review(
+                await self._security_review(
                     operation,
                     payment,
                     now,
@@ -403,7 +403,7 @@ class PaymentReconciliationProcessor:
                 operation.provider_operation_id is not None
                 and operation.provider_operation_id != candidate.provider_operation_id
             ):
-                self._security_review(
+                await self._security_review(
                     operation,
                     payment,
                     now,
@@ -470,7 +470,7 @@ class PaymentReconciliationProcessor:
                 )
             else:
                 if self._bounds_exhausted(operation, now):
-                    self._exhaust(
+                    await self._exhaust(
                         operation,
                         payment,
                         now,
@@ -483,6 +483,11 @@ class PaymentReconciliationProcessor:
                     refund.status = RefundStatus.UNKNOWN
                     refund.updated_at = now
                 event = "payment_reconciliation_pending"
+            from app.modules.wash_sessions.top_up_service import (
+                synchronize_top_up_with_payment,
+            )
+
+            await synchronize_top_up_with_payment(self.db, payment)
             add_audit(
                 self.db,
                 event_type=event,
@@ -507,7 +512,7 @@ class PaymentReconciliationProcessor:
             now = datetime.now(UTC)
             operation.last_reconciled_at = now
             if self._bounds_exhausted(operation, now):
-                self._exhaust(
+                await self._exhaust(
                     operation,
                     payment,
                     now,
@@ -546,7 +551,7 @@ class PaymentReconciliationProcessor:
                 if operation.operation_type == PaymentProviderOperationType.REFUND
                 else None
             )
-            self._security_review(
+            await self._security_review(
                 operation,
                 payment,
                 datetime.now(UTC),
@@ -606,7 +611,7 @@ class PaymentReconciliationProcessor:
         operation.claim_token = None
         operation.updated_at = now
 
-    def _security_review(
+    async def _security_review(
         self,
         operation: PaymentProviderOperation,
         payment: PaymentTransaction,
@@ -627,6 +632,9 @@ class PaymentReconciliationProcessor:
             refund.status = RefundStatus.MANUAL_REVIEW
             refund.updated_at = now
         self._move_payment_to_review(payment, code="settlement_reconciliation_mismatch")
+        from app.modules.wash_sessions.top_up_service import synchronize_top_up_with_payment
+
+        await synchronize_top_up_with_payment(self.db, payment)
         add_audit(
             self.db,
             event_type=event,
@@ -636,7 +644,7 @@ class PaymentReconciliationProcessor:
             data=_audit_data(operation),
         )
 
-    def _exhaust(
+    async def _exhaust(
         self,
         operation: PaymentProviderOperation,
         payment: PaymentTransaction | None,
@@ -657,6 +665,9 @@ class PaymentReconciliationProcessor:
             refund.updated_at = now
         if payment is not None:
             self._move_payment_to_review(payment, code="settlement_reconciliation_exhausted")
+            from app.modules.wash_sessions.top_up_service import synchronize_top_up_with_payment
+
+            await synchronize_top_up_with_payment(self.db, payment)
         add_audit(
             self.db,
             event_type=(

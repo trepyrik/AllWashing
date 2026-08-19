@@ -855,6 +855,11 @@ class PaymentSettlementProcessor:
                     self._stop_automatic_retry(operation, payment, now, refund=refund)
                     suffix = "unknown"
                     settlement_event = "payment_settlement_unknown"
+            from app.modules.wash_sessions.top_up_service import (
+                synchronize_top_up_with_payment,
+            )
+
+            await synchronize_top_up_with_payment(self.db, payment)
             add_audit(
                 self.db,
                 event_type=(
@@ -930,6 +935,11 @@ class PaymentSettlementProcessor:
                     failure_code="settlement_configuration_invalid",
                     failure_message="Payment settlement requires support review",
                 )
+            from app.modules.wash_sessions.top_up_service import (
+                synchronize_top_up_with_payment,
+            )
+
+            await synchronize_top_up_with_payment(self.db, payment)
             add_audit(
                 self.db,
                 event_type="payment_settlement_configuration_failed",
