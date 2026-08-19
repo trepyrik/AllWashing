@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.modules.car_washes.schemas import CarWashResponse, StationResponse
 from app.modules.payments.models import RefundReasonCode
 
+IDEMPOTENCY_KEY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$"
+
 
 class PaymentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")

@@ -1,0 +1,3 @@
+# Exact historical fingerprints for clearly fake pre-Task-8A unit-test fixtures.
+d1410ae55b0aa7bbcac079da0d8c68dc8fd815cf:apps/backend/tests/unit/test_payment_security_config.py:generic-api-key:6
+b92815c00d80f3db17e4919908ba050a23b19765:apps/backend/tests/unit/test_payment_accounts.py:generic-api-key:184

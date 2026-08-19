@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Local virtual environments are third-party generated dependencies"
+paths = ['''(^|/)\.venv/''']

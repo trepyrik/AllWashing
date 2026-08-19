@@ -10,6 +10,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
 
 from app.core.config import Settings, get_settings
 from app.core.errors import DomainError
@@ -83,6 +84,18 @@ def validate_webhook_body_size(raw_body: bytes, max_body_bytes: int) -> None:
     if not raw_body or len(raw_body) > max_body_bytes:
         status_code = 413 if len(raw_body) > max_body_bytes else 400
         raise DomainError("invalid_webhook", "Webhook request is invalid", status_code=status_code)
+
+
+async def read_bounded_webhook_body(request: Request, max_body_bytes: int) -> bytes:
+    """Read at most one byte beyond the configured limit without trusting Content-Length."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > max_body_bytes:
+            raise DomainError("webhook_too_large", "Webhook request is too large", status_code=413)
+    raw_body = bytes(body)
+    validate_webhook_body_size(raw_body, max_body_bytes)
+    return raw_body
 
 
 def _parse_basic_authorization(value: str | None) -> tuple[str, str]:

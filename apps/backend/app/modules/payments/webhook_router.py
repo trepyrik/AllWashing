@@ -12,8 +12,9 @@ from app.modules.payment_accounts.credentials import (
 )
 from app.modules.payments.bepaid_webhook_service import (
     process_bepaid_webhook,
-    validate_webhook_body_size,
+    read_bounded_webhook_body,
     validate_webhook_envelope,
+    webhook_authentication_error,
 )
 from app.modules.payments.webhook_service import process_webhook
 
@@ -52,13 +53,16 @@ async def bepaid_webhook(
         content_length=request.headers.get("Content-Length"),
         max_body_bytes=settings.payment_webhook_max_body_bytes,
     )
-    raw_body = await request.body()
-    validate_webhook_body_size(raw_body, settings.payment_webhook_max_body_bytes)
+    authorization_values = request.headers.getlist("Authorization")
+    signature_values = request.headers.getlist("Content-Signature")
+    if len(authorization_values) != 1 or len(signature_values) != 1:
+        raise webhook_authentication_error()
+    raw_body = await read_bounded_webhook_body(request, settings.payment_webhook_max_body_bytes)
     return await process_bepaid_webhook(
         db,
         raw_body=raw_body,
-        authorization=request.headers.get("Authorization"),
-        content_signature=request.headers.get("Content-Signature"),
+        authorization=authorization_values[0],
+        content_signature=signature_values[0],
         credential_resolver=credential_resolver,
         settings=settings,
     )

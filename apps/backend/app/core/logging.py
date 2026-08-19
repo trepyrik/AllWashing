@@ -21,6 +21,9 @@ SENSITIVE_LOG_KEY_CONCEPTS = frozenset(
         "otp",
         "credential",
         "signature",
+        "webhook_key",
+        "private_key",
+        "public_key",
     }
 )
 BUSINESS_ID_KEYS = frozenset(

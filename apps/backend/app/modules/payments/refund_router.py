@@ -14,7 +14,7 @@ from app.modules.payments.refund_service import (
     get_refund,
     list_refunds,
 )
-from app.modules.payments.schemas import RefundCreate, RefundResponse
+from app.modules.payments.schemas import IDEMPOTENCY_KEY_PATTERN, RefundCreate, RefundResponse
 from app.modules.users.models import User, UserRole
 
 router = APIRouter(prefix="/admin", tags=["admin-refunds"])
@@ -39,7 +39,15 @@ async def create(
     payload: RefundCreate,
     db: Db,
     admin: RefundAdmin,
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+    idempotency_key: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=8,
+            max_length=128,
+            pattern=IDEMPOTENCY_KEY_PATTERN,
+        ),
+    ],
 ) -> RefundResponse:
     try:
         refund = await create_full_refund(

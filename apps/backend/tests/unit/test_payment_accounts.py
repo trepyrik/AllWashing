@@ -181,7 +181,7 @@ async def test_resolved_credentials_do_not_repr_serialize_log_or_leak_in_errors(
 async def test_bepaid_environment_credentials_are_secret_safe_and_reference_scoped() -> None:
     secret = "bepaid-sandbox-secret-that-must-not-leak"
     settings = Settings(
-        secret_key="application-secret-that-is-at-least-32-characters",
+        secret_key="application-secret-that-is-at-least-32-characters",  # gitleaks:allow
         env="test",
         payment_provider="bepaid",
         payment_provider_mode="sandbox",

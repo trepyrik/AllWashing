@@ -3,7 +3,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 
-SECRET_KEY = "application-secret-that-is-at-least-32-characters"
+SECRET_KEY = "application-secret-that-is-at-least-32-characters"  # gitleaks:allow
 API_KEY = "provider-api-key-must-not-be-serialized"
 WEBHOOK_SECRET = "provider-webhook-secret-must-not-be-serialized"
 BEPAID_SECRET = "bepaid-secret-must-not-be-serialized"

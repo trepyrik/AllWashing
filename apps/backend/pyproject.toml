@@ -18,7 +18,7 @@ dependencies = [
   "psycopg[binary]>=3.2,<4",
   "redis>=6,<7",
   "PyJWT[crypto]>=2.10,<3",
-  "cryptography>=45,<47",
+  "cryptography>=50,<51",
   "phonenumbers>=9,<10",
   "httpx>=0.28,<1",
   "structlog>=25,<26",
@@ -31,6 +31,10 @@ dev = [
   "ruff>=0.12,<1",
   "mypy>=1.17,<2",
 ]
+security = [
+  "bandit[toml]>=1.8,<2",
+  "pip-audit>=2.9,<3",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
@@ -40,7 +44,12 @@ asyncio_mode = "auto"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["integration: requires PostgreSQL and Redis"]
+markers = [
+  "integration: requires PostgreSQL and Redis",
+  "payment_security: financial security acceptance coverage",
+  "payment_concurrency: deterministic payment concurrency coverage",
+  "payment_crash: payment crash and stale-worker recovery coverage",
+]
 
 [tool.ruff]
 line-length = 100

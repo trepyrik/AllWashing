@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.modules.payments.schemas import PaymentCreate, PaymentResponse
+from app.modules.payments.schemas import IDEMPOTENCY_KEY_PATTERN, PaymentCreate, PaymentResponse
 from app.modules.payments.service import create_payment, get_payment
 from app.modules.users.models import User
 
@@ -20,7 +20,15 @@ async def create(
     payload: PaymentCreate,
     db: Db,
     user: CurrentUser,
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
+    idempotency_key: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=8,
+            max_length=128,
+            pattern=IDEMPOTENCY_KEY_PATTERN,
+        ),
+    ],
 ) -> PaymentResponse:
     return await create_payment(
         db,
