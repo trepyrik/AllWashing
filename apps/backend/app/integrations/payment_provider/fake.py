@@ -122,6 +122,10 @@ class FakePaymentProvider:
                 amount_minor=int(payload["amount_minor"]),
                 currency=str(payload["currency"]),
                 provider_account_id=payload.get("provider_account_id"),
+                provider_transaction_id=str(
+                    payload.get("provider_transaction_id")
+                    or f"fake-auth-{payload['provider_payment_id']}"
+                ),
                 payload=payload,
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:

@@ -8,7 +8,9 @@ from app.integrations.equipment.fake import FakeEquipmentProvider
 from app.integrations.payment_provider.fake import FakePaymentProvider, sign_fake_webhook
 from app.modules.car_washes.models import CarWash, StationQrCode, StationStatus, WashStation
 from app.modules.equipment.processor import process_available_commands
+from app.modules.payment_accounts.credentials import get_payment_credential_resolver
 from app.modules.payments.models import PaymentTransaction
+from app.modules.payments.provider_operations import PaymentSettlementProcessor
 from app.modules.payments.schemas import PaymentCreate
 from app.modules.payments.service import create_payment
 from app.modules.payments.webhook_service import process_webhook
@@ -80,8 +82,11 @@ async def main() -> None:
         await process_available_commands(
             db,
             equipment_provider=FakeEquipmentProvider(),
-            payment_provider=provider,
         )
+        await PaymentSettlementProcessor(
+            db,
+            credential_resolver=get_payment_credential_resolver(),
+        ).process_available()
         await db.refresh(payment)
         session = await db.scalar(select(WashSession).where(WashSession.payment_id == payment.id))
         assert session is not None

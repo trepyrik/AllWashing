@@ -85,10 +85,17 @@ class Settings(BaseSettings):
         ),
     )
     payment_webhook_max_body_bytes: int = Field(default=262_144, ge=1024, le=1_048_576)
+    payment_settlement_batch_size: int = Field(default=100, ge=1, le=1000)
+    payment_settlement_lease_seconds: int = Field(default=30, ge=5, le=3600)
+    payment_settlement_max_attempts: int = Field(default=5, ge=1, le=20)
+    payment_settlement_base_backoff_seconds: int = Field(default=5, ge=1, le=3600)
+    payment_settlement_max_backoff_seconds: int = Field(default=300, ge=1, le=86_400)
+    payment_settlement_idempotency_safety_seconds: int = Field(default=82_800, ge=60, le=86_400)
 
     equipment_provider: str = "fake"
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
     equipment_command_max_attempts: int = Field(default=3, ge=1, le=20)
+    equipment_command_claim_seconds: int = Field(default=30, ge=5, le=3600)
 
     @field_validator("secret_key")
     @classmethod

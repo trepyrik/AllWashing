@@ -190,18 +190,31 @@ async def process_webhook(
                             },
                         )
                     elif verified.event_type == "authorization.succeeded":
-                        PaymentStateMachine.transition(
-                            payment,
-                            expected_status=PaymentStatus.AUTHORIZATION_PENDING,
-                            new_status=PaymentStatus.AUTHORIZED,
-                            db=db,
-                        )
-                        from app.modules.wash_sessions.service import (
-                            create_initial_session_and_command,
-                        )
+                        if verified.provider_transaction_id is None:
+                            PaymentStateMachine.transition(
+                                payment,
+                                expected_status=PaymentStatus.AUTHORIZATION_PENDING,
+                                new_status=PaymentStatus.MANUAL_REVIEW,
+                                db=db,
+                                failure_code="authorization_uid_missing",
+                                failure_message="Provider confirmation requires support review",
+                            )
+                            event.processing_status = PaymentEventProcessingStatus.REJECTED
+                            event.processing_error = "authorization_uid_missing"
+                        else:
+                            payment.provider_transaction_id = verified.provider_transaction_id
+                            PaymentStateMachine.transition(
+                                payment,
+                                expected_status=PaymentStatus.AUTHORIZATION_PENDING,
+                                new_status=PaymentStatus.AUTHORIZED,
+                                db=db,
+                            )
+                            from app.modules.wash_sessions.service import (
+                                create_initial_session_and_command,
+                            )
 
-                        await create_initial_session_and_command(db, payment)
-                        event.processing_status = PaymentEventProcessingStatus.PROCESSED
+                            await create_initial_session_and_command(db, payment)
+                            event.processing_status = PaymentEventProcessingStatus.PROCESSED
                     elif verified.event_type == "authorization.failed":
                         PaymentStateMachine.transition(
                             payment,

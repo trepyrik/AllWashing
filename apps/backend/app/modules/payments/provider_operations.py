@@ -1,13 +1,14 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4, uuid5
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import PaymentProviderMode, Settings, get_settings
-from app.core.errors import ConflictError, NotFoundError
+from app.core.config import Settings, get_settings
+from app.core.errors import ConflictError, DomainError
 from app.integrations.payment_provider.base import (
     CaptureResult,
     PaymentProvider,
@@ -19,16 +20,7 @@ from app.integrations.payment_provider.factory import get_payment_provider_for_a
 from app.integrations.payment_provider.http import PaymentHttpClient
 from app.modules.audit.service import add_audit
 from app.modules.payment_accounts.credentials import PaymentCredentialResolver
-from app.modules.payment_accounts.errors import (
-    PaymentAccountDisabled,
-    PaymentAccountEnvironmentMismatch,
-    PaymentAccountSuspended,
-)
-from app.modules.payment_accounts.models import (
-    PaymentProviderAccount,
-    PaymentProviderAccountMode,
-    PaymentProviderAccountStatus,
-)
+from app.modules.payment_accounts.models import PaymentProviderAccount, PaymentProviderAccountStatus
 from app.modules.payments.models import (
     PaymentProviderOperation,
     PaymentProviderOperationStatus,
@@ -42,26 +34,91 @@ logger = structlog.get_logger()
 
 _OPERATION_REQUEST_NAMESPACE = UUID("673d19dd-6942-4dfa-a3da-ec31f15c4f1e")
 type ProviderResult = CaptureResult | VoidResult
+type AfterProviderCall = Callable[[], Awaitable[None]]
 
 
 @dataclass(frozen=True)
-class _PreparedOperation:
+class SettlementClaim:
     operation_id: UUID
+    claim_token: str
+    payment_id: UUID
+    provider_account_id: UUID
     operation_type: PaymentProviderOperationType
-    provider: PaymentProvider | None
-    provider_transaction_id: str
+    parent_provider_transaction_id: str
     amount_minor: int
     currency: str
     tracking_id: str
     request_id: str
-    terminal: bool
 
 
 def provider_operation_request_id(
     payment_id: UUID, operation_type: PaymentProviderOperationType
 ) -> str:
-    """Return a stable provider RequestID for one logical financial operation."""
+    """Return the stable RequestID for one logical provider operation."""
     return str(uuid5(_OPERATION_REQUEST_NAMESPACE, f"{payment_id}:{operation_type.value}:v1"))
+
+
+async def enqueue_provider_operation(
+    db: AsyncSession,
+    *,
+    payment: PaymentTransaction,
+    operation_type: PaymentProviderOperationType,
+) -> PaymentProviderOperation:
+    """Persist an immutable settlement intent in the caller's active transaction."""
+    if not db.in_transaction():
+        raise RuntimeError("Settlement enqueue requires an active database transaction")
+    operation = await db.scalar(
+        select(PaymentProviderOperation)
+        .where(PaymentProviderOperation.payment_id == payment.id)
+        .with_for_update()
+    )
+    if operation is not None:
+        if operation.operation_type != operation_type:
+            raise ConflictError(
+                "payment_operation_direction_conflict",
+                "The authorization already has a different financial operation",
+            )
+        _validate_operation_binding(operation, payment)
+        return operation
+
+    _validate_payment_state(payment, operation_type)
+    if payment.provider_account_id is None or not payment.provider_transaction_id:
+        raise ConflictError(
+            "payment_provider_binding_required",
+            "A trusted authorization binding is required",
+        )
+    if payment.card_amount_minor <= 0:
+        raise ConflictError(
+            "invalid_provider_operation_amount",
+            "The authorized card amount must be positive",
+        )
+
+    operation_id = uuid4()
+    operation = PaymentProviderOperation(
+        id=operation_id,
+        payment_id=payment.id,
+        provider_account_id=payment.provider_account_id,
+        operation_type=operation_type,
+        request_id=provider_operation_request_id(payment.id, operation_type),
+        parent_provider_transaction_id=payment.provider_transaction_id,
+        provider_tracking_id=str(operation_id),
+        amount_minor=payment.card_amount_minor,
+        currency=payment.currency,
+        status=PaymentProviderOperationStatus.PENDING,
+        attempt_count=0,
+        available_at=datetime.now(UTC),
+    )
+    db.add(operation)
+    await db.flush()
+    add_audit(
+        db,
+        event_type="payment_settlement_enqueued",
+        entity_type="payment_provider_operation",
+        entity_id=operation.id,
+        actor_user_id=payment.user_id,
+        data=_audit_data(operation),
+    )
+    return operation
 
 
 async def execute_capture(
@@ -72,7 +129,8 @@ async def execute_capture(
     settings: Settings | None = None,
     http_client: PaymentHttpClient | None = None,
 ) -> PaymentProviderOperation:
-    return await _execute(
+    """Compatibility entry point backed by the durable settlement processor."""
+    return await _enqueue_and_process(
         db,
         payment_id=payment_id,
         operation_type=PaymentProviderOperationType.CAPTURE,
@@ -90,7 +148,8 @@ async def execute_void(
     settings: Settings | None = None,
     http_client: PaymentHttpClient | None = None,
 ) -> PaymentProviderOperation:
-    return await _execute(
+    """Compatibility entry point backed by the durable settlement processor."""
+    return await _enqueue_and_process(
         db,
         payment_id=payment_id,
         operation_type=PaymentProviderOperationType.VOID,
@@ -100,7 +159,7 @@ async def execute_void(
     )
 
 
-async def _execute(
+async def _enqueue_and_process(
     db: AsyncSession,
     *,
     payment_id: UUID,
@@ -109,76 +168,16 @@ async def _execute(
     settings: Settings | None,
     http_client: PaymentHttpClient | None,
 ) -> PaymentProviderOperation:
-    prepared = await _prepare(
-        db,
-        payment_id=payment_id,
-        operation_type=operation_type,
-        credential_resolver=credential_resolver,
-        settings=settings or get_settings(),
-        http_client=http_client,
-    )
-    if prepared.terminal:
-        async with db.begin():
-            operation = await db.get(PaymentProviderOperation, prepared.operation_id)
-            assert operation is not None
-            return operation
-
-    logger.info(
-        "payment_provider_operation_requested",
-        request_id=prepared.request_id,
-        payment_id=str(payment_id),
-        payment_operation_id=str(prepared.operation_id),
-        operation_type=prepared.operation_type.value,
-        amount_minor=prepared.amount_minor,
-    )
-    assert prepared.provider is not None
-    try:
-        if operation_type == PaymentProviderOperationType.CAPTURE:
-            result: ProviderResult = await prepared.provider.capture(
-                provider_transaction_id=prepared.provider_transaction_id,
-                amount_minor=prepared.amount_minor,
-                currency=prepared.currency,
-                tracking_id=prepared.tracking_id,
-                request_id=prepared.request_id,
-            )
-        else:
-            result = await prepared.provider.void_authorization(
-                provider_transaction_id=prepared.provider_transaction_id,
-                amount_minor=prepared.amount_minor,
-                currency=prepared.currency,
-                tracking_id=prepared.tracking_id,
-                request_id=prepared.request_id,
-            )
-    except ProviderError as exc:
-        result = _provider_error_result(operation_type, exc)
-    return await _finalize(db, payment_id=payment_id, prepared=prepared, result=result)
-
-
-async def _prepare(
-    db: AsyncSession,
-    *,
-    payment_id: UUID,
-    operation_type: PaymentProviderOperationType,
-    credential_resolver: PaymentCredentialResolver,
-    settings: Settings,
-    http_client: PaymentHttpClient | None,
-) -> _PreparedOperation:
+    config = settings or get_settings()
     async with db.begin():
         payment = await db.scalar(
             select(PaymentTransaction).where(PaymentTransaction.id == payment_id).with_for_update()
         )
         if payment is None:
-            raise NotFoundError("payment_not_found", "Payment not found")
-        account = await _bound_account(db, payment, settings)
-        provider = await get_payment_provider_for_account(
-            account,
-            credential_resolver,
-            settings=settings,
-            http_client=http_client,
-        )
+            raise ConflictError("payment_not_found", "Payment not found")
         existing = await db.scalar(
             select(PaymentProviderOperation)
-            .where(PaymentProviderOperation.payment_id == payment.id)
+            .where(PaymentProviderOperation.payment_id == payment_id)
             .with_for_update()
         )
         if existing is not None:
@@ -187,88 +186,436 @@ async def _prepare(
                     "payment_operation_direction_conflict",
                     "The authorization already has a different financial operation",
                 )
-            _validate_operation_binding(existing, payment)
-            terminal = existing.status in {
+            if existing.status in {
                 PaymentProviderOperationStatus.SUCCEEDED,
                 PaymentProviderOperationStatus.FAILED,
-            }
-            if terminal:
-                return _prepared(existing, payment, provider=None, terminal=True)
-            operation = existing
-        else:
-            _validate_operation_state(payment, operation_type)
-            if not payment.provider_transaction_id:
-                raise ConflictError(
-                    "provider_transaction_id_required",
-                    "A trusted authorization transaction is required",
-                )
-            if payment.card_amount_minor <= 0:
-                raise ConflictError(
-                    "invalid_provider_operation_amount",
-                    "The authorized card amount must be positive",
-                )
-            operation = PaymentProviderOperation(
-                id=uuid4(),
-                payment_id=payment.id,
-                provider_account_id=account.id,
-                operation_type=operation_type,
-                request_id=provider_operation_request_id(payment.id, operation_type),
-                amount_minor=payment.card_amount_minor,
-                currency=payment.currency,
-                status=PaymentProviderOperationStatus.PENDING,
-                attempt_count=0,
+            }:
+                return existing
+        _validate_payment_state(payment, operation_type)
+        if not payment.provider_transaction_id:
+            raise ConflictError(
+                "provider_transaction_id_required",
+                "A trusted authorization transaction is required",
             )
-            db.add(operation)
-            await db.flush()
+        if payment.provider_account_id is None:
+            raise ConflictError(
+                "payment_account_binding_required", "Payment account is unavailable"
+            )
+        account = await db.get(PaymentProviderAccount, payment.provider_account_id)
+        if (
+            account is None
+            or account.status != PaymentProviderAccountStatus.ACTIVE
+            or account.company_id != payment.company_id
+            or account.external_merchant_id != payment.provider_merchant_id
+        ):
+            raise ConflictError("payment_account_binding_invalid", "Payment account is unavailable")
+    await get_payment_provider_for_account(
+        account,
+        credential_resolver,
+        settings=config,
+        http_client=http_client,
+    )
+    async with db.begin():
+        payment = await db.scalar(
+            select(PaymentTransaction).where(PaymentTransaction.id == payment_id).with_for_update()
+        )
+        assert payment is not None
+        operation = await enqueue_provider_operation(
+            db, payment=payment, operation_type=operation_type
+        )
+        if operation.status == PaymentProviderOperationStatus.UNKNOWN:
+            operation.available_at = datetime.now(UTC)
+    await PaymentSettlementProcessor(
+        db,
+        credential_resolver=credential_resolver,
+        settings=config,
+        http_client=http_client,
+        operation_id=operation.id,
+    ).process_next()
+    async with db.begin():
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert stored is not None
+        return stored
 
-        _validate_operation_state(payment, operation_type)
+
+class PaymentSettlementProcessor:
+    """Claim, send, and finalize durable provider operations in separate phases."""
+
+    def __init__(
+        self,
+        db: AsyncSession,
+        *,
+        credential_resolver: PaymentCredentialResolver,
+        settings: Settings | None = None,
+        http_client: PaymentHttpClient | None = None,
+        operation_id: UUID | None = None,
+    ) -> None:
+        self.db = db
+        self.credential_resolver = credential_resolver
+        self.settings = settings or get_settings()
+        self.http_client = http_client
+        self.operation_id = operation_id
+
+    async def claim_next(self) -> SettlementClaim | None:
+        async with self.db.begin():
+            return await self._claim_next(datetime.now(UTC))
+
+    async def process_next(self, *, after_provider_call: AfterProviderCall | None = None) -> bool:
+        claim = await self.claim_next()
+        if claim is None:
+            return False
+        try:
+            provider = await self._provider_for_claim(claim)
+        except (DomainError, RuntimeError) as exc:
+            code = exc.code if isinstance(exc, DomainError) else "provider_configuration_error"
+            await self._finalize_consistency_failure(claim, code=code)
+            return True
+        result = await self._call_provider(provider, claim)
+        if after_provider_call is not None:
+            await after_provider_call()
+        await self._finalize(claim, result)
+        return True
+
+    async def process_available(self, *, limit: int | None = None) -> int:
+        maximum = limit or self.settings.payment_settlement_batch_size
+        processed = 0
+        while processed < maximum and await self.process_next():
+            processed += 1
+        return processed
+
+    async def _claim_next(self, now: datetime) -> SettlementClaim | None:
+        statement = select(PaymentProviderOperation).where(
+            or_(
+                (
+                    PaymentProviderOperation.status.in_(
+                        [
+                            PaymentProviderOperationStatus.PENDING,
+                            PaymentProviderOperationStatus.UNKNOWN,
+                        ]
+                    )
+                    & (PaymentProviderOperation.available_at <= now)
+                ),
+                (PaymentProviderOperation.status == PaymentProviderOperationStatus.PROCESSING)
+                & (PaymentProviderOperation.lease_expires_at <= now),
+            )
+        )
+        if self.operation_id is not None:
+            statement = statement.where(PaymentProviderOperation.id == self.operation_id)
+        operation = await self.db.scalar(
+            statement.order_by(
+                PaymentProviderOperation.available_at, PaymentProviderOperation.created_at
+            )
+            .with_for_update(skip_locked=True)
+            .limit(1)
+        )
+        if operation is None:
+            return None
+        payment = await self.db.scalar(
+            select(PaymentTransaction).where(PaymentTransaction.id == operation.payment_id)
+        )
+        if payment is None or not self._claim_is_safe(operation, payment, now):
+            self._stop_automatic_retry(operation, payment, now)
+            return None
+
+        recovered = operation.status == PaymentProviderOperationStatus.PROCESSING
+        token = str(uuid4())
         operation.status = PaymentProviderOperationStatus.PROCESSING
+        operation.claim_token = token
         operation.attempt_count += 1
-        operation.updated_at = datetime.now(UTC)
+        operation.last_attempt_at = now
+        operation.processing_started_at = operation.processing_started_at or now
+        operation.lease_expires_at = now + timedelta(
+            seconds=self.settings.payment_settlement_lease_seconds
+        )
+        operation.available_at = None
         operation.completed_at = None
+        operation.updated_at = now
         add_audit(
-            db,
-            event_type=f"payment_{operation_type.value.lower()}_requested",
+            self.db,
+            event_type="payment_settlement_lease_recovered"
+            if recovered
+            else "payment_settlement_claimed",
             entity_type="payment_provider_operation",
             entity_id=operation.id,
             actor_user_id=payment.user_id,
             data=_audit_data(operation),
         )
-        return _prepared(operation, payment, provider=provider, terminal=False)
+        add_audit(
+            self.db,
+            event_type=f"payment_{operation.operation_type.value.lower()}_requested",
+            entity_type="payment_provider_operation",
+            entity_id=operation.id,
+            actor_user_id=payment.user_id,
+            data=_audit_data(operation),
+        )
+        return SettlementClaim(
+            operation_id=operation.id,
+            claim_token=token,
+            payment_id=operation.payment_id,
+            provider_account_id=operation.provider_account_id,
+            operation_type=operation.operation_type,
+            parent_provider_transaction_id=operation.parent_provider_transaction_id or "",
+            amount_minor=operation.amount_minor,
+            currency=operation.currency,
+            tracking_id=operation.provider_tracking_id,
+            request_id=operation.request_id,
+        )
+
+    def _claim_is_safe(
+        self, operation: PaymentProviderOperation, payment: PaymentTransaction, now: datetime
+    ) -> bool:
+        try:
+            _validate_operation_binding(operation, payment)
+            _validate_payment_state(payment, operation.operation_type)
+        except ConflictError:
+            return False
+        if operation.attempt_count >= self.settings.payment_settlement_max_attempts:
+            return False
+        if (
+            operation.processing_started_at is not None
+            and (now - operation.processing_started_at).total_seconds()
+            >= self.settings.payment_settlement_idempotency_safety_seconds
+        ):
+            return False
+        return True
+
+    def _stop_automatic_retry(
+        self,
+        operation: PaymentProviderOperation,
+        payment: PaymentTransaction | None,
+        now: datetime,
+    ) -> None:
+        operation.status = PaymentProviderOperationStatus.UNKNOWN
+        operation.available_at = None
+        operation.lease_expires_at = None
+        operation.claim_token = None
+        operation.unknown_since = operation.unknown_since or now
+        operation.last_error_code = "automatic_retry_stopped"
+        operation.updated_at = now
+        if payment is not None and payment.status in {
+            PaymentStatus.CAPTURE_PENDING,
+            PaymentStatus.CANCEL_PENDING,
+        }:
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=payment.status,
+                new_status=PaymentStatus.MANUAL_REVIEW,
+                db=self.db,
+                failure_code="settlement_outcome_unknown",
+                failure_message="Payment settlement requires support review",
+            )
+        add_audit(
+            self.db,
+            event_type="payment_settlement_retry_stopped",
+            entity_type="payment_provider_operation",
+            entity_id=operation.id,
+            actor_user_id=payment.user_id if payment is not None else None,
+            data=_audit_data(operation),
+        )
+
+    async def _provider_for_claim(self, claim: SettlementClaim) -> PaymentProvider:
+        async with self.db.begin():
+            account = await self.db.get(PaymentProviderAccount, claim.provider_account_id)
+            payment = await self.db.get(PaymentTransaction, claim.payment_id)
+            if account is None or payment is None:
+                raise ConflictError("settlement_binding_missing", "Settlement binding is missing")
+            if account.status != PaymentProviderAccountStatus.ACTIVE:
+                raise ConflictError("payment_account_inactive", "Payment account is unavailable")
+            if (
+                account.company_id != payment.company_id
+                or payment.provider_account_id != account.id
+            ):
+                raise ConflictError(
+                    "payment_account_binding_invalid", "Payment account is unavailable"
+                )
+            if payment.provider_merchant_id != account.external_merchant_id:
+                raise ConflictError(
+                    "payment_merchant_binding_invalid", "Payment account is unavailable"
+                )
+        return await get_payment_provider_for_account(
+            account,
+            self.credential_resolver,
+            settings=self.settings,
+            http_client=self.http_client,
+        )
+
+    async def _call_provider(
+        self, provider: PaymentProvider, claim: SettlementClaim
+    ) -> ProviderResult:
+        logger.info(
+            "payment_settlement_provider_call",
+            payment_id=str(claim.payment_id),
+            payment_operation_id=str(claim.operation_id),
+            provider_account_id=str(claim.provider_account_id),
+            operation_type=claim.operation_type.value,
+            request_id=claim.request_id,
+            amount_minor=claim.amount_minor,
+        )
+        try:
+            if claim.operation_type == PaymentProviderOperationType.CAPTURE:
+                return await provider.capture(
+                    provider_transaction_id=claim.parent_provider_transaction_id,
+                    amount_minor=claim.amount_minor,
+                    currency=claim.currency,
+                    tracking_id=claim.tracking_id,
+                    request_id=claim.request_id,
+                )
+            return await provider.void_authorization(
+                provider_transaction_id=claim.parent_provider_transaction_id,
+                amount_minor=claim.amount_minor,
+                currency=claim.currency,
+                tracking_id=claim.tracking_id,
+                request_id=claim.request_id,
+            )
+        except ProviderError as exc:
+            return _provider_error_result(claim.operation_type, exc)
+
+    async def _finalize(self, claim: SettlementClaim, result: ProviderResult) -> None:
+        async with self.db.begin():
+            operation = await self.db.scalar(
+                select(PaymentProviderOperation)
+                .where(PaymentProviderOperation.id == claim.operation_id)
+                .with_for_update()
+            )
+            payment = await self.db.scalar(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.id == claim.payment_id)
+                .with_for_update()
+            )
+            if operation is None or payment is None:
+                return
+            if (
+                operation.status != PaymentProviderOperationStatus.PROCESSING
+                or operation.claim_token != claim.claim_token
+            ):
+                logger.warning(
+                    "payment_settlement_stale_finalize_ignored",
+                    payment_operation_id=str(claim.operation_id),
+                )
+                return
+
+            now = datetime.now(UTC)
+            operation.provider_operation_id = result.provider_operation_id
+            operation.provider_status = result.provider_status
+            operation.last_error_code = result.code
+            operation.lease_expires_at = None
+            operation.claim_token = None
+            operation.updated_at = now
+            if result.outcome == ProviderOperationOutcome.SUCCEEDED:
+                operation.status = PaymentProviderOperationStatus.SUCCEEDED
+                operation.available_at = None
+                operation.completed_at = now
+                expected, target = _success_transition(operation.operation_type)
+                PaymentStateMachine.transition(
+                    payment, expected_status=expected, new_status=target, db=self.db
+                )
+                suffix = "succeeded"
+                settlement_event = "payment_settlement_succeeded"
+            elif result.outcome == ProviderOperationOutcome.REJECTED:
+                operation.status = PaymentProviderOperationStatus.FAILED
+                operation.available_at = None
+                operation.completed_at = now
+                expected, _ = _success_transition(operation.operation_type)
+                PaymentStateMachine.transition(
+                    payment,
+                    expected_status=expected,
+                    new_status=PaymentStatus.MANUAL_REVIEW,
+                    db=self.db,
+                    failure_code="capture_rejected_after_service_delivery"
+                    if operation.operation_type == PaymentProviderOperationType.CAPTURE
+                    else "authorization_void_rejected",
+                    failure_message="Payment settlement requires support review",
+                )
+                suffix = "failed"
+                settlement_event = "payment_settlement_failed"
+            else:
+                operation.status = PaymentProviderOperationStatus.UNKNOWN
+                operation.completed_at = None
+                operation.unknown_since = operation.unknown_since or now
+                if self._claim_is_safe(operation, payment, now):
+                    operation.available_at = now + self._retry_delay(operation)
+                    suffix = "unknown_retry_scheduled"
+                    settlement_event = "payment_settlement_retry_scheduled"
+                else:
+                    self._stop_automatic_retry(operation, payment, now)
+                    suffix = "unknown"
+                    settlement_event = "payment_settlement_unknown"
+            add_audit(
+                self.db,
+                event_type=f"payment_{operation.operation_type.value.lower()}_{suffix}",
+                entity_type="payment_provider_operation",
+                entity_id=operation.id,
+                actor_user_id=payment.user_id,
+                data=_audit_data(operation),
+            )
+            add_audit(
+                self.db,
+                event_type=settlement_event,
+                entity_type="payment_provider_operation",
+                entity_id=operation.id,
+                actor_user_id=payment.user_id,
+                data=_audit_data(operation),
+            )
+        logger.info(
+            "payment_settlement_finalized",
+            payment_id=str(claim.payment_id),
+            payment_operation_id=str(claim.operation_id),
+            result=result.outcome.value,
+            provider_code=result.code,
+        )
+
+    async def _finalize_consistency_failure(self, claim: SettlementClaim, *, code: str) -> None:
+        async with self.db.begin():
+            operation = await self.db.scalar(
+                select(PaymentProviderOperation)
+                .where(PaymentProviderOperation.id == claim.operation_id)
+                .with_for_update()
+            )
+            payment = await self.db.scalar(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.id == claim.payment_id)
+                .with_for_update()
+            )
+            if operation is None or payment is None or operation.claim_token != claim.claim_token:
+                return
+            now = datetime.now(UTC)
+            operation.status = PaymentProviderOperationStatus.FAILED
+            operation.last_error_code = code
+            operation.claim_token = None
+            operation.lease_expires_at = None
+            operation.available_at = None
+            operation.completed_at = now
+            operation.updated_at = now
+            if payment.status in {PaymentStatus.CAPTURE_PENDING, PaymentStatus.CANCEL_PENDING}:
+                PaymentStateMachine.transition(
+                    payment,
+                    expected_status=payment.status,
+                    new_status=PaymentStatus.MANUAL_REVIEW,
+                    db=self.db,
+                    failure_code="settlement_configuration_invalid",
+                    failure_message="Payment settlement requires support review",
+                )
+            add_audit(
+                self.db,
+                event_type="payment_settlement_configuration_failed",
+                entity_type="payment_provider_operation",
+                entity_id=operation.id,
+                actor_user_id=payment.user_id,
+                data=_audit_data(operation),
+            )
+
+    def _retry_delay(self, operation: PaymentProviderOperation) -> timedelta:
+        exponential = self.settings.payment_settlement_base_backoff_seconds * (
+            2 ** max(operation.attempt_count - 1, 0)
+        )
+        bounded = min(exponential, self.settings.payment_settlement_max_backoff_seconds)
+        jitter = operation.id.int % max(bounded // 4 + 1, 1)
+        return timedelta(
+            seconds=min(bounded + jitter, self.settings.payment_settlement_max_backoff_seconds)
+        )
 
 
-async def _bound_account(
-    db: AsyncSession, payment: PaymentTransaction, settings: Settings
-) -> PaymentProviderAccount:
-    if payment.provider_account_id is None:
-        raise ConflictError("payment_account_binding_required", "Payment account is unavailable")
-    account = await db.scalar(
-        select(PaymentProviderAccount)
-        .where(PaymentProviderAccount.id == payment.provider_account_id)
-        .with_for_update()
-    )
-    if account is None or account.company_id != payment.company_id:
-        raise ConflictError("payment_account_binding_invalid", "Payment account is unavailable")
-    if account.status == PaymentProviderAccountStatus.SUSPENDED:
-        raise PaymentAccountSuspended()
-    if account.status == PaymentProviderAccountStatus.DISABLED:
-        raise PaymentAccountDisabled()
-    if account.status != PaymentProviderAccountStatus.ACTIVE:
-        raise ConflictError("payment_account_inactive", "Payment account is unavailable")
-    if (
-        payment.provider != "bepaid"
-        or account.provider != "bepaid"
-        or account.provider_mode != PaymentProviderAccountMode.SANDBOX
-        or settings.payment_provider_mode != PaymentProviderMode.SANDBOX
-        or settings.is_production
-    ):
-        raise PaymentAccountEnvironmentMismatch()
-    if payment.provider_merchant_id != account.external_merchant_id:
-        raise ConflictError("payment_merchant_binding_invalid", "Payment account is unavailable")
-    return account
-
-
-def _validate_operation_state(
+def _validate_payment_state(
     payment: PaymentTransaction, operation_type: PaymentProviderOperationType
 ) -> None:
     expected = (
@@ -288,35 +635,16 @@ def _validate_operation_binding(
 ) -> None:
     if (
         operation.provider_account_id != payment.provider_account_id
+        or operation.parent_provider_transaction_id != payment.provider_transaction_id
         or operation.amount_minor != payment.card_amount_minor
         or operation.currency != payment.currency
+        or operation.provider_tracking_id != str(operation.id)
         or operation.request_id
         != provider_operation_request_id(payment.id, operation.operation_type)
     ):
         raise ConflictError(
-            "payment_operation_binding_invalid",
-            "The financial operation binding is inconsistent",
+            "payment_operation_binding_invalid", "The financial operation binding is inconsistent"
         )
-
-
-def _prepared(
-    operation: PaymentProviderOperation,
-    payment: PaymentTransaction,
-    *,
-    provider: PaymentProvider | None,
-    terminal: bool,
-) -> _PreparedOperation:
-    return _PreparedOperation(
-        operation_id=operation.id,
-        operation_type=operation.operation_type,
-        provider=provider,
-        provider_transaction_id=payment.provider_transaction_id or "",
-        amount_minor=operation.amount_minor,
-        currency=operation.currency,
-        tracking_id=str(operation.id),
-        request_id=operation.request_id,
-        terminal=terminal,
-    )
 
 
 def _provider_error_result(
@@ -327,96 +655,11 @@ def _provider_error_result(
     )
     if operation_type == PaymentProviderOperationType.CAPTURE:
         return CaptureResult(
-            outcome=outcome,
-            code=error.code,
-            provider_request_id=error.provider_request_id,
+            outcome=outcome, code=error.code, provider_request_id=error.provider_request_id
         )
     return VoidResult(
-        outcome=outcome,
-        code=error.code,
-        provider_request_id=error.provider_request_id,
+        outcome=outcome, code=error.code, provider_request_id=error.provider_request_id
     )
-
-
-async def _finalize(
-    db: AsyncSession,
-    *,
-    payment_id: UUID,
-    prepared: _PreparedOperation,
-    result: ProviderResult,
-) -> PaymentProviderOperation:
-    async with db.begin():
-        payment = await db.scalar(
-            select(PaymentTransaction).where(PaymentTransaction.id == payment_id).with_for_update()
-        )
-        operation = await db.scalar(
-            select(PaymentProviderOperation)
-            .where(PaymentProviderOperation.id == prepared.operation_id)
-            .with_for_update()
-        )
-        assert payment is not None and operation is not None
-        if operation.status == PaymentProviderOperationStatus.SUCCEEDED:
-            return operation
-
-        now = datetime.now(UTC)
-        operation.provider_operation_id = result.provider_operation_id
-        operation.provider_status = result.provider_status
-        operation.last_error_code = result.code
-        operation.updated_at = now
-        if result.outcome == ProviderOperationOutcome.SUCCEEDED:
-            operation.status = PaymentProviderOperationStatus.SUCCEEDED
-            operation.completed_at = now
-            expected, target = _success_transition(prepared.operation_type)
-            PaymentStateMachine.transition(
-                payment,
-                expected_status=expected,
-                new_status=target,
-                db=db,
-            )
-            suffix = "succeeded"
-        elif result.outcome == ProviderOperationOutcome.REJECTED:
-            operation.status = PaymentProviderOperationStatus.FAILED
-            operation.completed_at = now
-            expected, _ = _success_transition(prepared.operation_type)
-            PaymentStateMachine.transition(
-                payment,
-                expected_status=expected,
-                new_status=PaymentStatus.MANUAL_REVIEW,
-                db=db,
-                failure_code=(
-                    "capture_rejected_after_service_delivery"
-                    if prepared.operation_type == PaymentProviderOperationType.CAPTURE
-                    else "authorization_void_rejected"
-                ),
-                failure_message="Payment operation requires support review",
-            )
-            suffix = "failed"
-        else:
-            operation.status = PaymentProviderOperationStatus.UNKNOWN
-            operation.completed_at = None
-            suffix = "unknown"
-
-        add_audit(
-            db,
-            event_type=f"payment_{prepared.operation_type.value.lower()}_{suffix}",
-            entity_type="payment_provider_operation",
-            entity_id=operation.id,
-            actor_user_id=payment.user_id,
-            data=_audit_data(operation),
-        )
-    logger.info(
-        "payment_provider_operation_completed",
-        request_id=operation.request_id,
-        payment_id=str(payment_id),
-        payment_operation_id=str(operation.id),
-        provider_account_id=str(operation.provider_account_id),
-        provider_operation_id=operation.provider_operation_id,
-        operation_type=operation.operation_type.value,
-        amount_minor=operation.amount_minor,
-        result=operation.status.value,
-        provider_code=operation.last_error_code,
-    )
-    return operation
 
 
 def _success_transition(
@@ -435,7 +678,9 @@ def _audit_data(operation: PaymentProviderOperation) -> dict[str, object]:
         "operation_type": operation.operation_type.value,
         "amount_minor": operation.amount_minor,
         "request_id": operation.request_id,
+        "provider_tracking_id": operation.provider_tracking_id,
         "provider_operation_id": operation.provider_operation_id,
         "provider_status": operation.provider_status,
         "provider_code": operation.last_error_code,
+        "attempt_count": operation.attempt_count,
     }

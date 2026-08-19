@@ -166,6 +166,17 @@ class PaymentProviderOperation(Base):
             postgresql_where=text("operation_type IN ('CAPTURE', 'VOID')"),
             sqlite_where=text("operation_type IN ('CAPTURE', 'VOID')"),
         ),
+        Index(
+            "ix_payment_provider_operation_schedule",
+            "status",
+            "available_at",
+            "lease_expires_at",
+        ),
+        Index(
+            "uq_payment_provider_operations_provider_tracking_id",
+            "provider_tracking_id",
+            unique=True,
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -183,6 +194,8 @@ class PaymentProviderOperation(Base):
         Enum(PaymentProviderOperationType, name="payment_provider_operation_type")
     )
     request_id: Mapped[str] = mapped_column(String(36))
+    parent_provider_transaction_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    provider_tracking_id: Mapped[str] = mapped_column(String(160))
     amount_minor: Mapped[int] = mapped_column(Integer)
     currency: Mapped[str] = mapped_column(String(3))
     status: Mapped[PaymentProviderOperationStatus] = mapped_column(
@@ -196,6 +209,18 @@ class PaymentProviderOperation(Base):
     provider_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     last_error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    available_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=True, index=True
+    )
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    unknown_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )

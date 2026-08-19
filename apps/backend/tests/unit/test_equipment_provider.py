@@ -1,5 +1,6 @@
 import pytest
 
+from app.integrations.equipment.base import EquipmentExecutionOutcome
 from app.integrations.equipment.fake import FakeEquipmentProvider
 
 
@@ -23,5 +24,6 @@ async def test_lost_ack_becomes_already_executed_on_retry() -> None:
     first = await provider.execute_start(payload)
     retry = await provider.execute_start(payload)
 
-    assert first.retryable and not first.success
+    assert first.outcome == EquipmentExecutionOutcome.UNKNOWN_EXECUTION_STATE
+    assert not first.retryable and not first.success
     assert retry.success and retry.already_executed

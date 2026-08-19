@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from app.integrations.equipment.base import EquipmentResult
+from app.integrations.equipment.base import EquipmentExecutionOutcome, EquipmentResult
 
 FakeEquipmentScenario = Literal[
     "success", "station_busy", "gateway_unavailable", "acknowledgement_lost"
@@ -17,22 +17,27 @@ class FakeEquipmentProvider:
     async def execute_start(self, payload: dict[str, Any]) -> EquipmentResult:
         key = str(payload["idempotency_key"])
         if key in self.executed_keys:
-            return EquipmentResult(success=True, already_executed=True, code="ALREADY_EXECUTED")
+            return EquipmentResult(
+                outcome=EquipmentExecutionOutcome.ALREADY_EXECUTED,
+                code="ALREADY_EXECUTED",
+            )
         if self.scenario == "station_busy":
-            return EquipmentResult(success=False, code="station_busy", message="Station busy")
+            return EquipmentResult(
+                outcome=EquipmentExecutionOutcome.DEFINITIVELY_NOT_EXECUTED,
+                code="station_busy",
+                message="Station busy",
+            )
         if self.scenario == "gateway_unavailable":
             return EquipmentResult(
-                success=False,
-                retryable=True,
+                outcome=EquipmentExecutionOutcome.RETRYABLE_NOT_EXECUTED,
                 code="gateway_unavailable",
                 message="Gateway unavailable",
             )
         self.executed_keys.add(key)
         if self.scenario == "acknowledgement_lost":
             return EquipmentResult(
-                success=False,
-                retryable=True,
+                outcome=EquipmentExecutionOutcome.UNKNOWN_EXECUTION_STATE,
                 code="acknowledgement_lost",
                 message="Execution acknowledgement lost",
             )
-        return EquipmentResult(success=True)
+        return EquipmentResult(outcome=EquipmentExecutionOutcome.EXECUTED)

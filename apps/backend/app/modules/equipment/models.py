@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.integrations.equipment.base import EquipmentExecutionOutcome
 
 
 class EquipmentCommandStatus(StrEnum):
@@ -50,6 +51,10 @@ class EquipmentCommand(Base):
     )
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    execution_outcome: Mapped[EquipmentExecutionOutcome | None] = mapped_column(
+        Enum(EquipmentExecutionOutcome, name="equipment_execution_outcome"),
+        nullable=True,
+    )
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

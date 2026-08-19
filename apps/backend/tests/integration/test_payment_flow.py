@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.core.database import SessionFactory
 from app.core.dependencies import get_current_user
 from app.core.errors import ConflictError, DomainError, ForbiddenError
+from app.integrations.equipment.base import EquipmentExecutionOutcome
 from app.integrations.equipment.fake import FakeEquipmentProvider
 from app.integrations.payment_provider.base import AuthorizationResult
 from app.integrations.payment_provider.bepaid import BePaidPaymentProvider
@@ -42,10 +43,11 @@ from app.modules.equipment.models import (
     EquipmentCommandStatus,
     EquipmentCommandType,
 )
-from app.modules.equipment.processor import process_available_commands
+from app.modules.equipment.processor import process_available_commands, process_next_command
 from app.modules.payment_accounts.credentials import (
     BePaidCredentials,
     InMemoryPaymentCredentialResolver,
+    get_payment_credential_resolver,
 )
 from app.modules.payment_accounts.models import (
     PaymentProviderAccount,
@@ -63,6 +65,8 @@ from app.modules.payments.models import (
     PaymentTransaction,
 )
 from app.modules.payments.provider_operations import (
+    PaymentSettlementProcessor,
+    enqueue_provider_operation,
     execute_capture,
     execute_void,
     provider_operation_request_id,
@@ -1030,6 +1034,14 @@ async def test_equipment_success_and_failure_defer_settlement_and_enforce_access
         )
         assert stored is not None and stored.status == PaymentStatus.CAPTURE_PENDING
         assert command is not None and command.status == EquipmentCommandStatus.EXECUTED
+        operation = await db.scalar(
+            select(PaymentProviderOperation).where(
+                PaymentProviderOperation.payment_id == payment.id
+            )
+        )
+        assert operation is not None
+        assert operation.operation_type == PaymentProviderOperationType.CAPTURE
+        assert operation.status == PaymentProviderOperationStatus.PENDING
         with pytest.raises(ForbiddenError):
             await get_payment(db, payment_id=payment.id, user=domain.users[1])
 
@@ -1052,6 +1064,13 @@ async def test_equipment_success_and_failure_defer_settlement_and_enforce_access
         )
         stored = await db.get(PaymentTransaction, busy_payment.id)
         assert stored is not None and stored.status == PaymentStatus.CANCEL_PENDING
+        operation = await db.scalar(
+            select(PaymentProviderOperation).where(
+                PaymentProviderOperation.payment_id == busy_payment.id
+            )
+        )
+        assert operation is not None
+        assert operation.operation_type == PaymentProviderOperationType.VOID
 
     domain = await make_domain()
     _, capture_payment = await reserve_and_pay(domain)
@@ -1067,6 +1086,149 @@ async def test_equipment_success_and_failure_defer_settlement_and_enforce_access
         )
         assert stored is not None and stored.status == PaymentStatus.CAPTURE_PENDING
         assert session is not None and session.status == WashSessionStatus.STARTED
+
+
+@pytest.mark.asyncio
+async def test_retryable_and_unknown_equipment_results_do_not_guess_settlement() -> None:
+    retryable_domain = await make_domain()
+    _, retryable_payment = await reserve_and_pay(retryable_domain)
+    async with SessionFactory() as db:
+        await authorize(db, retryable_payment)
+        await process_available_commands(
+            db, equipment_provider=FakeEquipmentProvider("gateway_unavailable")
+        )
+        payment = await db.get(PaymentTransaction, retryable_payment.id)
+        command = await db.scalar(
+            select(EquipmentCommand)
+            .join(WashSession)
+            .where(WashSession.payment_id == retryable_payment.id)
+        )
+        count = await db.scalar(
+            select(func.count(PaymentProviderOperation.id)).where(
+                PaymentProviderOperation.payment_id == retryable_payment.id
+            )
+        )
+        assert payment is not None and payment.status == PaymentStatus.EQUIPMENT_START_PENDING
+        assert command is not None and command.status == EquipmentCommandStatus.PENDING
+        assert command.execution_outcome == EquipmentExecutionOutcome.RETRYABLE_NOT_EXECUTED
+        assert count == 0
+
+    unknown_domain = await make_domain()
+    _, unknown_payment = await reserve_and_pay(unknown_domain)
+    async with SessionFactory() as db:
+        await authorize(db, unknown_payment)
+        await process_available_commands(
+            db, equipment_provider=FakeEquipmentProvider("acknowledgement_lost")
+        )
+        payment = await db.get(PaymentTransaction, unknown_payment.id)
+        session = await db.scalar(
+            select(WashSession).where(WashSession.payment_id == unknown_payment.id)
+        )
+        command = await db.scalar(
+            select(EquipmentCommand)
+            .join(WashSession)
+            .where(WashSession.payment_id == unknown_payment.id)
+        )
+        count = await db.scalar(
+            select(func.count(PaymentProviderOperation.id)).where(
+                PaymentProviderOperation.payment_id == unknown_payment.id
+            )
+        )
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert session is not None and session.status == WashSessionStatus.RECONCILIATION_REQUIRED
+        assert command is not None
+        assert command.execution_outcome == EquipmentExecutionOutcome.UNKNOWN_EXECUTION_STATE
+        assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_already_executed_enqueues_one_capture_and_duplicate_processing_is_safe() -> None:
+    domain = await make_domain()
+    _, detached_payment = await reserve_and_pay(domain)
+    provider = FakeEquipmentProvider("acknowledgement_lost")
+    async with SessionFactory() as db:
+        await authorize(db, detached_payment)
+        command = await db.scalar(
+            select(EquipmentCommand)
+            .join(WashSession)
+            .where(WashSession.payment_id == detached_payment.id)
+        )
+        assert command is not None
+        command_id = command.id
+        await provider.execute_start(command.payload)
+        await db.rollback()
+        assert await process_next_command(db, equipment_provider=provider, command_id=command_id)
+        assert not await process_next_command(
+            db, equipment_provider=provider, command_id=command_id
+        )
+        operations = list(
+            (
+                await db.scalars(
+                    select(PaymentProviderOperation).where(
+                        PaymentProviderOperation.payment_id == detached_payment.id
+                    )
+                )
+            ).all()
+        )
+        assert command.execution_outcome == EquipmentExecutionOutcome.ALREADY_EXECUTED
+        assert len(operations) == 1
+        assert operations[0].operation_type == PaymentProviderOperationType.CAPTURE
+
+
+@pytest.mark.parametrize(
+    ("scenario", "operation_type", "final_payment", "final_session"),
+    [
+        (
+            "success",
+            PaymentProviderOperationType.CAPTURE,
+            PaymentStatus.PAID,
+            WashSessionStatus.STARTED,
+        ),
+        (
+            "station_busy",
+            PaymentProviderOperationType.VOID,
+            PaymentStatus.CANCELLED,
+            WashSessionStatus.START_FAILED,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_fake_equipment_to_settlement_end_to_end(
+    scenario: str,
+    operation_type: PaymentProviderOperationType,
+    final_payment: PaymentStatus,
+    final_session: WashSessionStatus,
+) -> None:
+    domain = await make_domain()
+    _, detached_payment = await reserve_and_pay(domain)
+    async with SessionFactory() as db:
+        await authorize(db, detached_payment)
+        await process_available_commands(
+            db,
+            equipment_provider=FakeEquipmentProvider(scenario),  # type: ignore[arg-type]
+        )
+        operation = await db.scalar(
+            select(PaymentProviderOperation).where(
+                PaymentProviderOperation.payment_id == detached_payment.id
+            )
+        )
+        assert operation is not None and operation.operation_type == operation_type
+        assert operation.status == PaymentProviderOperationStatus.PENDING
+        operation_id = operation.id
+        await db.rollback()
+        assert await PaymentSettlementProcessor(
+            db,
+            credential_resolver=get_payment_credential_resolver(),
+            operation_id=operation_id,
+        ).process_next()
+        payment = await db.get(PaymentTransaction, detached_payment.id)
+        session = await db.scalar(
+            select(WashSession).where(WashSession.payment_id == detached_payment.id)
+        )
+        assert payment is not None and payment.status == final_payment
+        assert session is not None and session.status == final_session
+        await db.refresh(operation)
+        assert operation.status == PaymentProviderOperationStatus.SUCCEEDED
 
 
 @pytest.mark.asyncio
@@ -1362,6 +1524,170 @@ async def test_unknown_operation_survives_restart_and_retries_same_request_id(
     assert request_ids == [retried.request_id, retried.request_id]
 
 
+@pytest.mark.asyncio
+async def test_crash_after_provider_success_recovers_lease_with_immutable_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, PaymentProviderOperationType.CAPTURE)
+    async with SessionFactory() as db:
+        async with db.begin():
+            payment = await db.scalar(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.id == context.payment_id)
+                .with_for_update()
+            )
+            assert payment is not None
+            operation = await enqueue_provider_operation(
+                db,
+                payment=payment,
+                operation_type=PaymentProviderOperationType.CAPTURE,
+            )
+
+    calls: list[tuple[str, str, int, str, str]] = []
+    active_db = None
+
+    class RecordingProvider(FakePaymentProvider):
+        async def capture(
+            self,
+            *,
+            provider_transaction_id: str,
+            amount_minor: int,
+            currency: str,
+            tracking_id: str,
+            request_id: str,
+        ):
+            assert active_db is not None and not active_db.in_transaction()
+            calls.append(
+                (
+                    provider_transaction_id,
+                    tracking_id,
+                    amount_minor,
+                    currency,
+                    request_id,
+                )
+            )
+            return await super().capture(
+                provider_transaction_id=provider_transaction_id,
+                amount_minor=amount_minor,
+                currency=currency,
+                tracking_id=tracking_id,
+                request_id=request_id,
+            )
+
+    recording_provider = RecordingProvider()
+
+    async def provider_factory(*args, **kwargs):
+        return recording_provider
+
+    monkeypatch.setattr(
+        "app.modules.payments.provider_operations.get_payment_provider_for_account",
+        provider_factory,
+    )
+
+    async def crash() -> None:
+        raise RuntimeError("simulated worker crash")
+
+    with pytest.raises(RuntimeError, match="simulated worker crash"):
+        async with SessionFactory() as db:
+            active_db = db
+            await PaymentSettlementProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                operation_id=operation.id,
+            ).process_next(after_provider_call=crash)
+
+    async with SessionFactory() as db:
+        async with db.begin():
+            stored = await db.scalar(
+                select(PaymentProviderOperation)
+                .where(PaymentProviderOperation.id == operation.id)
+                .with_for_update()
+            )
+            assert stored is not None
+            assert stored.status == PaymentProviderOperationStatus.PROCESSING
+            stored.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    async with SessionFactory() as db:
+        active_db = db
+        assert await PaymentSettlementProcessor(
+            db,
+            credential_resolver=context.resolver,
+            settings=context.settings,
+            operation_id=operation.id,
+        ).process_next()
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.PAID
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.SUCCEEDED
+        assert stored.attempt_count == 2
+
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+    assert calls[0][-1] == operation.request_id
+
+
+@pytest.mark.parametrize("retry_limit_reached", [False, True])
+@pytest.mark.asyncio
+async def test_unsafe_or_exhausted_settlement_is_not_resent(
+    retry_limit_reached: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, PaymentProviderOperationType.CAPTURE)
+    settings = context.settings.model_copy(
+        update={
+            "payment_settlement_max_attempts": 2,
+            "payment_settlement_idempotency_safety_seconds": 60,
+        }
+    )
+    async with SessionFactory() as db:
+        async with db.begin():
+            payment = await db.scalar(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.id == context.payment_id)
+                .with_for_update()
+            )
+            assert payment is not None
+            operation = await enqueue_provider_operation(
+                db,
+                payment=payment,
+                operation_type=PaymentProviderOperationType.CAPTURE,
+            )
+            operation.status = PaymentProviderOperationStatus.PROCESSING
+            operation.attempt_count = 2 if retry_limit_reached else 1
+            operation.processing_started_at = datetime.now(UTC) - timedelta(
+                seconds=30 if retry_limit_reached else 61
+            )
+            operation.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    calls = 0
+
+    async def forbidden_factory(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return FakePaymentProvider()
+
+    monkeypatch.setattr(
+        "app.modules.payments.provider_operations.get_payment_provider_for_account",
+        forbidden_factory,
+    )
+    async with SessionFactory() as db:
+        assert not await PaymentSettlementProcessor(
+            db,
+            credential_resolver=context.resolver,
+            settings=settings,
+            operation_id=operation.id,
+        ).process_next()
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.UNKNOWN
+        assert stored.available_at is None
+    assert calls == 0
+
+
 @pytest.mark.parametrize(
     ("operation_type", "expected_failure_code"),
     [
@@ -1501,6 +1827,19 @@ async def test_operation_rejects_changed_merchant_or_production_account(
 async def test_concurrent_capture_reuses_one_operation_and_request_id() -> None:
     context = await make_bepaid_webhook_context()
     await prepare_bepaid_operation(context, PaymentProviderOperationType.CAPTURE)
+    async with SessionFactory() as db:
+        async with db.begin():
+            payment = await db.scalar(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.id == context.payment_id)
+                .with_for_update()
+            )
+            assert payment is not None
+            operation = await enqueue_provider_operation(
+                db,
+                payment=payment,
+                operation_type=PaymentProviderOperationType.CAPTURE,
+            )
     request_ids: list[str] = []
     async with PaymentHttpClient(
         settings=context.settings,
@@ -1512,18 +1851,18 @@ async def test_concurrent_capture_reuses_one_operation_and_request_id() -> None:
         ),
     ) as client:
 
-        async def capture_once() -> PaymentProviderOperation:
+        async def capture_once() -> bool:
             async with SessionFactory() as db:
-                return await execute_capture(
+                return await PaymentSettlementProcessor(
                     db,
-                    payment_id=context.payment_id,
                     credential_resolver=context.resolver,
                     settings=context.settings,
                     http_client=client,
-                )
+                    operation_id=operation.id,
+                ).process_next()
 
         results = await asyncio.gather(*(capture_once() for _ in range(10)))
-    assert len({item.id for item in results}) == 1
+    assert results.count(True) == 1
     assert len(set(request_ids)) == 1
     async with SessionFactory() as db:
         count = await db.scalar(
