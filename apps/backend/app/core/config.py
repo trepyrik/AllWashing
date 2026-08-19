@@ -91,6 +91,12 @@ class Settings(BaseSettings):
     payment_settlement_base_backoff_seconds: int = Field(default=5, ge=1, le=3600)
     payment_settlement_max_backoff_seconds: int = Field(default=300, ge=1, le=86_400)
     payment_settlement_idempotency_safety_seconds: int = Field(default=82_800, ge=60, le=86_400)
+    payment_reconciliation_batch_size: int = Field(default=100, ge=1, le=1000)
+    payment_reconciliation_lease_seconds: int = Field(default=30, ge=5, le=3600)
+    payment_reconciliation_max_attempts: int = Field(default=12, ge=1, le=100)
+    payment_reconciliation_base_backoff_seconds: int = Field(default=15, ge=1, le=3600)
+    payment_reconciliation_max_backoff_seconds: int = Field(default=3600, ge=1, le=86_400)
+    payment_reconciliation_max_age_seconds: int = Field(default=86_400, ge=60, le=604_800)
 
     equipment_provider: str = "fake"
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)

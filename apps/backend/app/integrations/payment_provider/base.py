@@ -19,6 +19,28 @@ class ProviderOperationOutcome(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class ProviderOperationState(StrEnum):
+    SUCCESSFUL = "SUCCESSFUL"
+    FAILED = "FAILED"
+    INCOMPLETE = "INCOMPLETE"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class ProviderOperationTransaction:
+    """Sanitized provider facts used to reconcile a financial operation."""
+
+    provider_operation_id: str
+    operation_type: str
+    status: ProviderOperationState
+    tracking_id: str
+    parent_uid: str
+    amount_minor: int
+    currency: str
+    test: bool
+    merchant_id: str | None = None
+
+
 @dataclass(frozen=True)
 class CaptureResult:
     outcome: ProviderOperationOutcome
@@ -149,5 +171,13 @@ class PaymentProvider(Protocol):
         expectation: PaymentStatusExpectation | None = None,
         provider_transaction_id: str | None = None,
     ) -> ProviderPaymentStatus: ...
+
+    async def query_operation_by_uid(
+        self, *, provider_operation_id: str, request_id: str
+    ) -> ProviderOperationTransaction | None: ...
+
+    async def query_operations_by_tracking_id(
+        self, *, tracking_id: str, request_id: str
+    ) -> tuple[ProviderOperationTransaction, ...]: ...
 
     def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent: ...

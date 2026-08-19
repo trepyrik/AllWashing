@@ -149,6 +149,14 @@ class PaymentProviderOperationStatus(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class PaymentReconciliationStatus(StrEnum):
+    NOT_REQUIRED = "NOT_REQUIRED"
+    PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
+    RESOLVED = "RESOLVED"
+    EXHAUSTED = "EXHAUSTED"
+
+
 class PaymentProviderOperation(Base):
     __tablename__ = "payment_provider_operations"
     __table_args__ = (
@@ -176,6 +184,12 @@ class PaymentProviderOperation(Base):
             "uq_payment_provider_operations_provider_tracking_id",
             "provider_tracking_id",
             unique=True,
+        ),
+        Index(
+            "ix_payment_provider_operation_reconciliation_schedule",
+            "reconciliation_status",
+            "next_reconciliation_at",
+            "reconciliation_lease_expires_at",
         ),
     )
 
@@ -221,6 +235,26 @@ class PaymentProviderOperation(Base):
     )
     unknown_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     claim_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    reconciliation_status: Mapped[PaymentReconciliationStatus] = mapped_column(
+        Enum(PaymentReconciliationStatus, name="payment_reconciliation_status"),
+        default=PaymentReconciliationStatus.NOT_REQUIRED,
+        index=True,
+    )
+    reconciliation_attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    next_reconciliation_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    reconciliation_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reconciliation_lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    last_reconciled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reconciliation_error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    reconciliation_claim_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
@@ -233,6 +267,15 @@ class PaymentProviderOperation(Base):
 
     payment = relationship("PaymentTransaction")
     provider_account = relationship("PaymentProviderAccount")
+
+
+@event.listens_for(PaymentProviderOperation, "before_update")
+def prevent_provider_operation_rebinding(
+    _mapper: object, _connection: object, target: PaymentProviderOperation
+) -> None:
+    history = inspect(target).attrs.provider_operation_id.history
+    if history.has_changes() and any(value is not None for value in history.deleted):
+        raise ValueError("Provider operation binding is immutable")
 
 
 class RefundStatus(StrEnum):

@@ -9,6 +9,7 @@ from app.core.config import Settings, get_settings
 from app.integrations.payment_provider.errors import (
     ProviderAuthenticationError,
     ProviderConnectionError,
+    ProviderNotFoundError,
     ProviderProtocolError,
     ProviderRejectedError,
     ProviderTemporaryError,
@@ -134,6 +135,8 @@ class PaymentHttpClient:
 
     @staticmethod
     def _raise_for_status(status_code: int, provider_request_id: str | None) -> None:
+        if status_code == 404:
+            raise ProviderNotFoundError(provider_request_id=provider_request_id)
         if status_code in {401, 403}:
             raise ProviderAuthenticationError(provider_request_id=provider_request_id)
         if status_code in {400, 422}:

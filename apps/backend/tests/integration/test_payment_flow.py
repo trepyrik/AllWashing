@@ -18,7 +18,11 @@ from app.core.dependencies import get_current_user
 from app.core.errors import ConflictError, DomainError, ForbiddenError
 from app.integrations.equipment.base import EquipmentExecutionOutcome
 from app.integrations.equipment.fake import FakeEquipmentProvider
-from app.integrations.payment_provider.base import AuthorizationResult
+from app.integrations.payment_provider.base import (
+    AuthorizationResult,
+    ProviderOperationState,
+    ProviderOperationTransaction,
+)
 from app.integrations.payment_provider.bepaid import BePaidPaymentProvider
 from app.integrations.payment_provider.errors import ProviderTimeoutError
 from app.integrations.payment_provider.fake import FakePaymentProvider, sign_fake_webhook
@@ -61,6 +65,7 @@ from app.modules.payments.models import (
     PaymentProviderOperation,
     PaymentProviderOperationStatus,
     PaymentProviderOperationType,
+    PaymentReconciliationStatus,
     PaymentStatus,
     PaymentTransaction,
 )
@@ -71,6 +76,7 @@ from app.modules.payments.provider_operations import (
     execute_void,
     provider_operation_request_id,
 )
+from app.modules.payments.reconciliation import PaymentReconciliationProcessor
 from app.modules.payments.schemas import PaymentCreate
 from app.modules.payments.service import create_payment, get_payment
 from app.modules.payments.state_machine import PaymentStateMachine
@@ -1924,3 +1930,694 @@ async def test_concurrent_capture_and_void_cannot_both_proceed() -> None:
 def test_no_customer_capture_or_void_route_exists() -> None:
     paths = {path for route in app.routes if (path := getattr(route, "path", None))}
     assert not any(path.endswith("/capture") or path.endswith("/void") for path in paths)
+
+
+class ReconciliationProvider(FakePaymentProvider):
+    def __init__(self, candidates: tuple[ProviderOperationTransaction, ...]) -> None:
+        super().__init__()
+        self.candidates = candidates
+        self.uid_queries: list[str] = []
+        self.tracking_queries: list[str] = []
+
+    async def query_operation_by_uid(
+        self, *, provider_operation_id: str, request_id: str
+    ) -> ProviderOperationTransaction | None:
+        self.uid_queries.append(provider_operation_id)
+        return next(
+            (
+                candidate
+                for candidate in self.candidates
+                if candidate.provider_operation_id == provider_operation_id
+            ),
+            self.candidates[0] if self.candidates else None,
+        )
+
+    async def query_operations_by_tracking_id(
+        self, *, tracking_id: str, request_id: str
+    ) -> tuple[ProviderOperationTransaction, ...]:
+        self.tracking_queries.append(tracking_id)
+        return self.candidates
+
+
+async def make_unknown_reconciliation_operation(
+    operation_type: PaymentProviderOperationType,
+    *,
+    manual_review_code: str | None = None,
+    provider_operation_id: str | None = None,
+) -> tuple[BePaidWebhookContext, PaymentProviderOperation]:
+    context = await make_bepaid_webhook_context()
+    await prepare_bepaid_operation(context, operation_type)
+    async with SessionFactory() as db:
+        async with db.begin():
+            payment = await db.scalar(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.id == context.payment_id)
+                .with_for_update()
+            )
+            assert payment is not None
+            operation = await enqueue_provider_operation(
+                db,
+                payment=payment,
+                operation_type=operation_type,
+            )
+            now = datetime.now(UTC)
+            operation.status = PaymentProviderOperationStatus.UNKNOWN
+            operation.available_at = None
+            operation.unknown_since = now
+            operation.provider_operation_id = provider_operation_id
+            operation.reconciliation_status = PaymentReconciliationStatus.PENDING
+            operation.next_reconciliation_at = now
+            if manual_review_code is not None:
+                PaymentStateMachine.transition(
+                    payment,
+                    expected_status=payment.status,
+                    new_status=PaymentStatus.MANUAL_REVIEW,
+                    db=db,
+                    failure_code=manual_review_code,
+                    failure_message="Review required",
+                )
+        return context, operation
+
+
+def reconciliation_candidate(
+    context: BePaidWebhookContext,
+    operation: PaymentProviderOperation,
+    *,
+    status: ProviderOperationState = ProviderOperationState.SUCCESSFUL,
+    uid: str | None = None,
+    **overrides: object,
+) -> ProviderOperationTransaction:
+    values: dict[str, object] = {
+        "provider_operation_id": uid or operation.provider_operation_id or str(uuid4()),
+        "operation_type": operation.operation_type.value.lower(),
+        "status": status,
+        "tracking_id": operation.provider_tracking_id,
+        "parent_uid": operation.parent_provider_transaction_id or "",
+        "amount_minor": operation.amount_minor,
+        "currency": operation.currency,
+        "test": True,
+        "merchant_id": context.domain.account.external_merchant_id,
+    }
+    values.update(overrides)
+    return ProviderOperationTransaction(**values)
+
+
+async def run_reconciliation_with_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    context: BePaidWebhookContext,
+    operation: PaymentProviderOperation,
+    provider: ReconciliationProvider,
+    *,
+    settings: Settings | None = None,
+) -> None:
+    async def provider_factory(*args, **kwargs):
+        return provider
+
+    monkeypatch.setattr(
+        "app.modules.payments.reconciliation.get_payment_provider_for_account",
+        provider_factory,
+    )
+    async with SessionFactory() as db:
+        await PaymentReconciliationProcessor(
+            db,
+            credential_resolver=context.resolver,
+            settings=settings or context.settings,
+            operation_id=operation.id,
+        ).process_next()
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "expected_status"),
+    [
+        (PaymentProviderOperationType.CAPTURE, PaymentStatus.PAID),
+        (PaymentProviderOperationType.VOID, PaymentStatus.CANCELLED),
+    ],
+)
+@pytest.mark.asyncio
+async def test_successful_reconciliation_finalizes_payment(
+    operation_type: PaymentProviderOperationType,
+    expected_status: PaymentStatus,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(operation_type)
+    candidate = reconciliation_candidate(context, operation)
+    provider = ReconciliationProvider((candidate,))
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == expected_status
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.SUCCEEDED
+        assert stored.provider_operation_id == candidate.provider_operation_id
+        assert stored.reconciliation_status == PaymentReconciliationStatus.RESOLVED
+    assert provider.tracking_queries == [operation.provider_tracking_id]
+    assert provider.uid_queries == []
+
+
+@pytest.mark.parametrize("operation_type", list(PaymentProviderOperationType))
+@pytest.mark.asyncio
+async def test_failed_reconciliation_moves_payment_to_manual_review(
+    operation_type: PaymentProviderOperationType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(operation_type)
+    provider = ReconciliationProvider(
+        (reconciliation_candidate(context, operation, status=ProviderOperationState.FAILED),)
+    )
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.FAILED
+        assert stored.reconciliation_status == PaymentReconciliationStatus.RESOLVED
+
+
+@pytest.mark.parametrize("operation_type", list(PaymentProviderOperationType))
+@pytest.mark.parametrize(
+    "provider_state",
+    [ProviderOperationState.INCOMPLETE, ProviderOperationState.UNKNOWN],
+)
+@pytest.mark.asyncio
+async def test_nonfinal_provider_status_remains_unresolved(
+    operation_type: PaymentProviderOperationType,
+    provider_state: ProviderOperationState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(operation_type)
+    provider = ReconciliationProvider(
+        (reconciliation_candidate(context, operation, status=provider_state),)
+    )
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        expected = (
+            PaymentStatus.CAPTURE_PENDING
+            if operation_type == PaymentProviderOperationType.CAPTURE
+            else PaymentStatus.CANCEL_PENDING
+        )
+        assert payment is not None and payment.status == expected
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.UNKNOWN
+        assert stored.reconciliation_status == PaymentReconciliationStatus.PENDING
+        assert stored.next_reconciliation_at is not None
+        assert stored.provider_operation_id is not None
+        assert stored.available_at is None
+
+
+@pytest.mark.asyncio
+async def test_not_found_is_retried_then_exhausted_without_financial_post(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE
+    )
+    provider = ReconciliationProvider(())
+    retry_settings = context.settings.model_copy(
+        update={
+            "payment_reconciliation_max_attempts": 2,
+            "payment_reconciliation_base_backoff_seconds": 1,
+        }
+    )
+    await run_reconciliation_with_provider(
+        monkeypatch, context, operation, provider, settings=retry_settings
+    )
+    async with SessionFactory() as db:
+        async with db.begin():
+            stored = await db.get(PaymentProviderOperation, operation.id)
+            assert stored is not None
+            assert stored.reconciliation_status == PaymentReconciliationStatus.PENDING
+            stored.next_reconciliation_at = datetime.now(UTC) - timedelta(seconds=1)
+    await run_reconciliation_with_provider(
+        monkeypatch, context, operation, provider, settings=retry_settings
+    )
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert payment.failure_code == "settlement_reconciliation_exhausted"
+        assert stored is not None
+        assert stored.reconciliation_status == PaymentReconciliationStatus.EXHAUSTED
+    assert provider.tracking_queries == [operation.provider_tracking_id] * 2
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("operation_type", "payment"),
+        ("tracking_id", "wrong-tracking"),
+        ("parent_uid", "wrong-parent"),
+        ("amount_minor", 1001),
+        ("currency", "USD"),
+        ("test", False),
+        ("merchant_id", "wrong-shop"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_uid_reconciliation_mismatch_requires_manual_review(
+    field: str,
+    bad_value: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = str(uuid4())
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE,
+        provider_operation_id=uid,
+    )
+    provider = ReconciliationProvider(
+        (reconciliation_candidate(context, operation, uid=uid, **{field: bad_value}),)
+    )
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert payment.failure_code == "settlement_reconciliation_mismatch"
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.UNKNOWN
+        assert stored.reconciliation_status == PaymentReconciliationStatus.EXHAUSTED
+    assert provider.uid_queries == [uid]
+    assert provider.tracking_queries == []
+
+
+@pytest.mark.asyncio
+async def test_tracking_lookup_filters_all_results_and_never_uses_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE
+    )
+    wrong = reconciliation_candidate(context, operation, operation_type="payment")
+    exact = reconciliation_candidate(context, operation)
+    provider = ReconciliationProvider((wrong, exact))
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.PAID
+        assert stored is not None
+        assert stored.provider_operation_id == exact.provider_operation_id
+
+
+@pytest.mark.asyncio
+async def test_zero_strict_tracking_matches_stays_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE
+    )
+    provider = ReconciliationProvider(
+        (reconciliation_candidate(context, operation, operation_type="payment"),)
+    )
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.CAPTURE_PENDING
+        assert stored is not None
+        assert stored.reconciliation_status == PaymentReconciliationStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_two_strict_tracking_matches_are_ambiguous(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE
+    )
+    provider = ReconciliationProvider(
+        (
+            reconciliation_candidate(context, operation),
+            reconciliation_candidate(context, operation),
+        )
+    )
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert stored is not None
+        assert stored.reconciliation_error_code == "reconciliation_ambiguous"
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "expected_status"),
+    [
+        (PaymentProviderOperationType.CAPTURE, PaymentStatus.PAID),
+        (PaymentProviderOperationType.VOID, PaymentStatus.CANCELLED),
+    ],
+)
+@pytest.mark.asyncio
+async def test_settlement_timeout_manual_review_can_be_repaired(
+    operation_type: PaymentProviderOperationType,
+    expected_status: PaymentStatus,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        operation_type,
+        manual_review_code="settlement_outcome_unknown",
+    )
+    provider = ReconciliationProvider((reconciliation_candidate(context, operation),))
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None and payment.status == expected_status
+        assert payment.failure_code is None
+        repaired = await db.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.entity_id == context.payment_id,
+                AuditLog.event_type == "payment_reconciliation_repaired",
+            )
+        )
+        assert repaired == 1
+
+
+@pytest.mark.parametrize(
+    "review_code",
+    ["webhook_amount_mismatch", "equipment_execution_unknown", "webhook_merchant_mismatch"],
+)
+@pytest.mark.asyncio
+async def test_unrelated_manual_review_cannot_be_auto_repaired(
+    review_code: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE,
+        manual_review_code=review_code,
+    )
+    provider = ReconciliationProvider((reconciliation_candidate(context, operation),))
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+        assert payment.failure_code == review_code
+        assert stored is not None and stored.status == PaymentProviderOperationStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_claim_is_exclusive_and_stale_lease_is_reclaimable() -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE
+    )
+    first_db = SessionFactory()
+    second_db = SessionFactory()
+    try:
+        first = await PaymentReconciliationProcessor(
+            first_db,
+            credential_resolver=context.resolver,
+            settings=context.settings,
+            operation_id=operation.id,
+        ).claim_next()
+        assert first is not None
+        assert (
+            await PaymentReconciliationProcessor(
+                second_db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                operation_id=operation.id,
+            ).claim_next()
+            is None
+        )
+        async with first_db.begin():
+            stored = await first_db.get(PaymentProviderOperation, operation.id)
+            assert stored is not None
+            stored.reconciliation_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        recovered = await PaymentReconciliationProcessor(
+            second_db,
+            credential_resolver=context.resolver,
+            settings=context.settings,
+            operation_id=operation.id,
+        ).claim_next()
+        assert recovered is not None
+        assert recovered.claim_token != first.claim_token
+        assert recovered.attempt == 2
+    finally:
+        await first_db.close()
+        await second_db.close()
+
+
+@pytest.mark.asyncio
+async def test_crash_after_query_recovers_and_finalizes_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE
+    )
+    provider = ReconciliationProvider((reconciliation_candidate(context, operation),))
+
+    async def provider_factory(*args, **kwargs):
+        return provider
+
+    monkeypatch.setattr(
+        "app.modules.payments.reconciliation.get_payment_provider_for_account",
+        provider_factory,
+    )
+
+    async def crash() -> None:
+        raise RuntimeError("crash after read-only query")
+
+    with pytest.raises(RuntimeError, match="crash after read-only query"):
+        async with SessionFactory() as db:
+            await PaymentReconciliationProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                operation_id=operation.id,
+            ).process_next(after_provider_query=crash)
+    async with SessionFactory() as db:
+        async with db.begin():
+            stored = await db.get(PaymentProviderOperation, operation.id)
+            assert stored is not None
+            stored.reconciliation_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None and payment.status == PaymentStatus.PAID
+        success_events = await db.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.entity_id == operation.id,
+                AuditLog.event_type == "payment_reconciliation_succeeded",
+            )
+        )
+        assert success_events == 1
+    assert len(provider.tracking_queries) == 2
+
+
+@pytest.mark.parametrize("corruption", ["account", "amount"])
+@pytest.mark.asyncio
+async def test_corrupt_local_binding_never_queries_provider(
+    corruption: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE
+    )
+    provider = ReconciliationProvider((reconciliation_candidate(context, operation),))
+    async with SessionFactory() as db:
+        async with db.begin():
+            payment = await db.get(PaymentTransaction, context.payment_id)
+            assert payment is not None
+            if corruption == "account":
+                payment.provider_merchant_id = "corrupt-shop"
+            else:
+                payment.amount_minor += 1
+                payment.card_amount_minor += 1
+
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    assert provider.uid_queries == []
+    assert provider.tracking_queries == []
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        assert payment is not None and payment.status == PaymentStatus.MANUAL_REVIEW
+
+
+@pytest.mark.asyncio
+async def test_persisted_provider_operation_uid_is_immutable() -> None:
+    uid = str(uuid4())
+    _, operation = await make_unknown_reconciliation_operation(
+        PaymentProviderOperationType.CAPTURE,
+        provider_operation_id=uid,
+    )
+    async with SessionFactory() as db:
+        async with db.begin():
+            stored = await db.get(PaymentProviderOperation, operation.id)
+            assert stored is not None
+            stored.provider_operation_id = str(uuid4())
+            with pytest.raises(ValueError, match="immutable"):
+                await db.flush()
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "expected_status"),
+    [
+        (PaymentProviderOperationType.CAPTURE, PaymentStatus.PAID),
+        (PaymentProviderOperationType.VOID, PaymentStatus.CANCELLED),
+    ],
+)
+@pytest.mark.asyncio
+async def test_recovery_uses_only_get_and_persists_provider_uid(
+    operation_type: PaymentProviderOperationType,
+    expected_status: PaymentStatus,
+) -> None:
+    context, operation = await make_unknown_reconciliation_operation(operation_type)
+    operation_uid = str(uuid4())
+    methods: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        assert "RequestID" not in request.headers
+        return httpx.Response(
+            200,
+            json={
+                "transactions": [
+                    {
+                        "uid": operation_uid,
+                        "type": operation_type.value.lower(),
+                        "status": "successful",
+                        "parent_uid": operation.parent_provider_transaction_id,
+                        "amount": operation.amount_minor,
+                        "currency": operation.currency,
+                        "tracking_id": operation.provider_tracking_id,
+                        "test": True,
+                        "shop_id": context.domain.account.external_merchant_id,
+                        "credit_card": {"number": "must-not-be-stored"},
+                    }
+                ]
+            },
+        )
+
+    async with PaymentHttpClient(
+        settings=context.settings,
+        transport=httpx.MockTransport(handler),
+    ) as http_client:
+        async with SessionFactory() as db:
+            assert await PaymentReconciliationProcessor(
+                db,
+                credential_resolver=context.resolver,
+                settings=context.settings,
+                http_client=http_client,
+                operation_id=operation.id,
+            ).process_next()
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        stored = await db.get(PaymentProviderOperation, operation.id)
+        assert payment is not None and payment.status == expected_status
+        assert stored is not None and stored.provider_operation_id == operation_uid
+        assert "must-not-be-stored" not in repr(stored)
+    assert methods == ["GET"]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "operation_type", "expected_payment", "expected_session", "starts"),
+    [
+        (
+            "success",
+            PaymentProviderOperationType.CAPTURE,
+            PaymentStatus.PAID,
+            WashSessionStatus.STARTED,
+            1,
+        ),
+        (
+            "station_busy",
+            PaymentProviderOperationType.VOID,
+            PaymentStatus.CANCELLED,
+            WashSessionStatus.START_FAILED,
+            0,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_equipment_to_reconciliation_recovery_end_to_end(
+    scenario: str,
+    operation_type: PaymentProviderOperationType,
+    expected_payment: PaymentStatus,
+    expected_session: WashSessionStatus,
+    starts: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = await make_bepaid_webhook_context()
+    response = await post_bepaid_webhook(context, bepaid_webhook_body(context))
+    assert response.status_code == 200
+    equipment = FakeEquipmentProvider(scenario)  # type: ignore[arg-type]
+    async with SessionFactory() as db:
+        command = await db.scalar(
+            select(EquipmentCommand)
+            .join(WashSession)
+            .where(WashSession.payment_id == context.payment_id)
+        )
+        assert command is not None
+        command_id = command.id
+        await db.rollback()
+        assert await process_next_command(
+            db,
+            equipment_provider=equipment,
+            command_id=command_id,
+        )
+        operation = await db.scalar(
+            select(PaymentProviderOperation).where(
+                PaymentProviderOperation.payment_id == context.payment_id
+            )
+        )
+        assert operation is not None and operation.operation_type == operation_type
+        now = datetime.now(UTC)
+        operation.status = PaymentProviderOperationStatus.UNKNOWN
+        operation.attempt_count = 1
+        operation.available_at = None
+        operation.unknown_since = now
+        operation.reconciliation_status = PaymentReconciliationStatus.PENDING
+        operation.next_reconciliation_at = now
+        await db.commit()
+
+    candidate = reconciliation_candidate(context, operation)
+    provider = ReconciliationProvider((candidate,))
+    await run_reconciliation_with_provider(monkeypatch, context, operation, provider)
+
+    async with SessionFactory() as db:
+        payment = await db.get(PaymentTransaction, context.payment_id)
+        session = await db.scalar(
+            select(WashSession).where(WashSession.payment_id == context.payment_id)
+        )
+        operations = list(
+            (
+                await db.scalars(
+                    select(PaymentProviderOperation).where(
+                        PaymentProviderOperation.payment_id == context.payment_id
+                    )
+                )
+            ).all()
+        )
+        commands = list(
+            (
+                await db.scalars(
+                    select(EquipmentCommand)
+                    .join(WashSession)
+                    .where(WashSession.payment_id == context.payment_id)
+                )
+            ).all()
+        )
+        assert payment is not None and payment.status == expected_payment
+        assert session is not None and session.status == expected_session
+        assert len(operations) == 1
+        assert operations[0].status == PaymentProviderOperationStatus.SUCCEEDED
+        assert len(commands) == 1
+        assert len(equipment.executed_keys) == starts

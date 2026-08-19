@@ -18,6 +18,8 @@ from app.integrations.payment_provider.base import (
     CaptureResult,
     PaymentStatusExpectation,
     ProviderOperationOutcome,
+    ProviderOperationState,
+    ProviderOperationTransaction,
     ProviderPaymentState,
     ProviderPaymentStatus,
     RefundResult,
@@ -28,6 +30,7 @@ from app.integrations.payment_provider.errors import (
     ProviderAuthenticationError,
     ProviderCapabilityError,
     ProviderError,
+    ProviderNotFoundError,
     ProviderProtocolError,
     ProviderRejectedError,
     ProviderValidationError,
@@ -167,6 +170,59 @@ class BePaidPaymentProvider:
             response,
             checkout_token=provider_payment_id,
             expectation=expectation,
+        )
+
+    async def query_operation_by_uid(
+        self, *, provider_operation_id: str, request_id: str
+    ) -> ProviderOperationTransaction | None:
+        if not provider_operation_id or not request_id:
+            raise ProviderValidationError()
+        try:
+            response = await self._request(
+                "GET",
+                f"{BEPAID_GATEWAY_API_URL}/transactions/{quote(provider_operation_id, safe='')}",
+                request_id=request_id,
+                headers=self._headers(BEPAID_GATEWAY_API_VERSION),
+            )
+        except ProviderNotFoundError:
+            return None
+        transaction = self._object(response.payload, "transaction", response.provider_request_id)
+        normalized = self._normalize_operation_transaction(
+            transaction, response.provider_request_id
+        )
+        if normalized.provider_operation_id != provider_operation_id:
+            raise ProviderValidationError(provider_request_id=response.provider_request_id)
+        return normalized
+
+    async def query_operations_by_tracking_id(
+        self, *, tracking_id: str, request_id: str
+    ) -> tuple[ProviderOperationTransaction, ...]:
+        if not tracking_id or not request_id:
+            raise ProviderValidationError()
+        try:
+            response = await self._request(
+                "GET",
+                f"{BEPAID_GATEWAY_API_URL}/v2/transactions/tracking_id/"
+                f"{quote(tracking_id, safe='')}",
+                request_id=request_id,
+                headers=self._headers(BEPAID_GATEWAY_API_VERSION),
+            )
+        except ProviderNotFoundError:
+            return ()
+        raw_transactions = response.payload.get("transactions")
+        if raw_transactions is None:
+            raw_transactions = response.payload.get("transaction")
+        if isinstance(raw_transactions, dict):
+            values = [raw_transactions]
+        elif isinstance(raw_transactions, list) and len(raw_transactions) <= 10:
+            values = raw_transactions
+        else:
+            raise ProviderProtocolError(provider_request_id=response.provider_request_id)
+        if not all(isinstance(value, dict) for value in values):
+            raise ProviderProtocolError(provider_request_id=response.provider_request_id)
+        return tuple(
+            self._normalize_operation_transaction(value, response.provider_request_id)
+            for value in values
         )
 
     async def capture(
@@ -438,6 +494,47 @@ class BePaidPaymentProvider:
             provider_request_id=response.provider_request_id,
             provider_operation_id=operation_id,
             provider_status=provider_status[:40],
+        )
+
+    def _normalize_operation_transaction(
+        self,
+        transaction: Mapping[str, Any],
+        provider_request_id: str | None,
+    ) -> ProviderOperationTransaction:
+        operation_id = self._required_string(transaction, "uid", provider_request_id)
+        operation_type = self._required_string(transaction, "type", provider_request_id)
+        provider_status = self._required_string(transaction, "status", provider_request_id)
+        tracking_id = self._required_string(transaction, "tracking_id", provider_request_id)
+        parent_uid = self._required_string(transaction, "parent_uid", provider_request_id)
+        currency = self._required_string(transaction, "currency", provider_request_id)
+        amount = transaction.get("amount")
+        test = transaction.get("test")
+        if (
+            not isinstance(amount, int)
+            or isinstance(amount, bool)
+            or amount <= 0
+            or len(currency) != 3
+            or not isinstance(test, bool)
+        ):
+            raise ProviderProtocolError(provider_request_id=provider_request_id)
+        merchant = transaction.get("shop_id")
+        if merchant is not None and not isinstance(merchant, (str, int)):
+            raise ProviderProtocolError(provider_request_id=provider_request_id)
+        status = {
+            "successful": ProviderOperationState.SUCCESSFUL,
+            "failed": ProviderOperationState.FAILED,
+            "incomplete": ProviderOperationState.INCOMPLETE,
+        }.get(provider_status, ProviderOperationState.UNKNOWN)
+        return ProviderOperationTransaction(
+            provider_operation_id=operation_id,
+            operation_type=operation_type,
+            status=status,
+            tracking_id=tracking_id,
+            parent_uid=parent_uid,
+            amount_minor=amount,
+            currency=currency,
+            test=test,
+            merchant_id=str(merchant) if merchant is not None else None,
         )
 
     def _headers(self, api_version: str) -> dict[str, str]:

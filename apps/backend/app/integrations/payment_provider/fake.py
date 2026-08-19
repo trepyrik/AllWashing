@@ -10,6 +10,7 @@ from app.integrations.payment_provider.base import (
     AuthorizationResult,
     CaptureResult,
     ProviderOperationOutcome,
+    ProviderOperationTransaction,
     ProviderPaymentState,
     ProviderPaymentStatus,
     RefundResult,
@@ -104,6 +105,16 @@ class FakePaymentProvider:
             provider_payment_id=provider_payment_id,
             provider_request_id=f"fake-request-{request_id}",
         )
+
+    async def query_operation_by_uid(
+        self, *, provider_operation_id: str, request_id: str
+    ) -> ProviderOperationTransaction | None:
+        return None
+
+    async def query_operations_by_tracking_id(
+        self, *, tracking_id: str, request_id: str
+    ) -> tuple[ProviderOperationTransaction, ...]:
+        return ()
 
     def verify_and_parse_webhook(self, raw_body: bytes, signature: str) -> VerifiedWebhookEvent:
         expected = hmac.new(

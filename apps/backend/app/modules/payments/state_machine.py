@@ -4,7 +4,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError
 from app.modules.audit.service import add_audit
-from app.modules.payments.models import PaymentStatus, PaymentTransaction
+from app.modules.payments.models import (
+    PaymentProviderOperationType,
+    PaymentStatus,
+    PaymentTransaction,
+)
+
+SETTLEMENT_REPAIRABLE_REVIEW_CODES = frozenset(
+    {"settlement_outcome_unknown", "settlement_reconciliation_exhausted"}
+)
 
 ALLOWED_TRANSITIONS: dict[PaymentStatus, set[PaymentStatus]] = {
     PaymentStatus.CREATED: {PaymentStatus.CHECKOUT_PENDING},
@@ -104,3 +112,59 @@ class PaymentStateMachine:
                 actor_user_id=payment.user_id,
                 data={"from": expected_status.value, "to": new_status.value},
             )
+
+    @staticmethod
+    def reconcile_settlement_success(
+        payment: PaymentTransaction,
+        *,
+        operation_type: PaymentProviderOperationType,
+        db: AsyncSession,
+    ) -> bool:
+        """Apply only a proven settlement result, including narrowly guarded repair."""
+        expected = (
+            PaymentStatus.CAPTURE_PENDING
+            if operation_type == PaymentProviderOperationType.CAPTURE
+            else PaymentStatus.CANCEL_PENDING
+        )
+        target = (
+            PaymentStatus.PAID
+            if operation_type == PaymentProviderOperationType.CAPTURE
+            else PaymentStatus.CANCELLED
+        )
+        if payment.status == target:
+            return False
+        if payment.status == expected:
+            PaymentStateMachine.transition(
+                payment,
+                expected_status=expected,
+                new_status=target,
+                db=db,
+            )
+            return True
+        if (
+            payment.status != PaymentStatus.MANUAL_REVIEW
+            or payment.failure_code not in SETTLEMENT_REPAIRABLE_REVIEW_CODES
+        ):
+            raise ConflictError(
+                "payment_reconciliation_repair_forbidden",
+                "Manual review was not caused by unresolved settlement",
+            )
+
+        now = datetime.now(UTC)
+        payment.status = target
+        payment.updated_at = now
+        payment.failure_code = None
+        payment.failure_message = None
+        if target == PaymentStatus.PAID:
+            payment.captured_at = now
+        else:
+            payment.cancelled_at = now
+        add_audit(
+            db,
+            event_type="payment_reconciliation_repaired",
+            entity_type="payment",
+            entity_id=payment.id,
+            actor_user_id=payment.user_id,
+            data={"from": PaymentStatus.MANUAL_REVIEW.value, "to": target.value},
+        )
+        return True

@@ -25,6 +25,7 @@ from app.modules.payments.models import (
     PaymentProviderOperation,
     PaymentProviderOperationStatus,
     PaymentProviderOperationType,
+    PaymentReconciliationStatus,
     PaymentStatus,
     PaymentTransaction,
 )
@@ -107,6 +108,8 @@ async def enqueue_provider_operation(
         status=PaymentProviderOperationStatus.PENDING,
         attempt_count=0,
         available_at=datetime.now(UTC),
+        reconciliation_status=PaymentReconciliationStatus.NOT_REQUIRED,
+        reconciliation_attempt_count=0,
     )
     db.add(operation)
     await db.flush()
@@ -285,6 +288,8 @@ class PaymentSettlementProcessor:
 
     async def _claim_next(self, now: datetime) -> SettlementClaim | None:
         statement = select(PaymentProviderOperation).where(
+            PaymentProviderOperation.reconciliation_status
+            != PaymentReconciliationStatus.PROCESSING,
             or_(
                 (
                     PaymentProviderOperation.status.in_(
@@ -297,7 +302,7 @@ class PaymentSettlementProcessor:
                 ),
                 (PaymentProviderOperation.status == PaymentProviderOperationStatus.PROCESSING)
                 & (PaymentProviderOperation.lease_expires_at <= now),
-            )
+            ),
         )
         if self.operation_id is not None:
             statement = statement.where(PaymentProviderOperation.id == self.operation_id)
@@ -390,6 +395,10 @@ class PaymentSettlementProcessor:
         operation.lease_expires_at = None
         operation.claim_token = None
         operation.unknown_since = operation.unknown_since or now
+        operation.reconciliation_status = PaymentReconciliationStatus.PENDING
+        operation.next_reconciliation_at = now
+        operation.reconciliation_lease_expires_at = None
+        operation.reconciliation_claim_token = None
         operation.last_error_code = "automatic_retry_stopped"
         operation.updated_at = now
         if payment is not None and payment.status in {
@@ -495,7 +504,17 @@ class PaymentSettlementProcessor:
                 return
 
             now = datetime.now(UTC)
-            operation.provider_operation_id = result.provider_operation_id
+            if (
+                result.provider_operation_id is not None
+                and operation.provider_operation_id is not None
+                and operation.provider_operation_id != result.provider_operation_id
+            ):
+                self._stop_automatic_retry(operation, payment, now)
+                operation.last_error_code = "provider_operation_id_conflict"
+                payment.failure_code = "settlement_reconciliation_mismatch"
+                return
+            if result.provider_operation_id is not None:
+                operation.provider_operation_id = result.provider_operation_id
             operation.provider_status = result.provider_status
             operation.last_error_code = result.code
             operation.lease_expires_at = None
@@ -503,6 +522,8 @@ class PaymentSettlementProcessor:
             operation.updated_at = now
             if result.outcome == ProviderOperationOutcome.SUCCEEDED:
                 operation.status = PaymentProviderOperationStatus.SUCCEEDED
+                operation.reconciliation_status = PaymentReconciliationStatus.RESOLVED
+                operation.next_reconciliation_at = None
                 operation.available_at = None
                 operation.completed_at = now
                 expected, target = _success_transition(operation.operation_type)
@@ -513,6 +534,8 @@ class PaymentSettlementProcessor:
                 settlement_event = "payment_settlement_succeeded"
             elif result.outcome == ProviderOperationOutcome.REJECTED:
                 operation.status = PaymentProviderOperationStatus.FAILED
+                operation.reconciliation_status = PaymentReconciliationStatus.RESOLVED
+                operation.next_reconciliation_at = None
                 operation.available_at = None
                 operation.completed_at = now
                 expected, _ = _success_transition(operation.operation_type)
@@ -530,10 +553,12 @@ class PaymentSettlementProcessor:
                 settlement_event = "payment_settlement_failed"
             else:
                 operation.status = PaymentProviderOperationStatus.UNKNOWN
+                operation.reconciliation_status = PaymentReconciliationStatus.PENDING
                 operation.completed_at = None
                 operation.unknown_since = operation.unknown_since or now
                 if self._claim_is_safe(operation, payment, now):
                     operation.available_at = now + self._retry_delay(operation)
+                    operation.next_reconciliation_at = now
                     suffix = "unknown_retry_scheduled"
                     settlement_event = "payment_settlement_retry_scheduled"
                 else:
@@ -580,6 +605,8 @@ class PaymentSettlementProcessor:
                 return
             now = datetime.now(UTC)
             operation.status = PaymentProviderOperationStatus.FAILED
+            operation.reconciliation_status = PaymentReconciliationStatus.RESOLVED
+            operation.next_reconciliation_at = None
             operation.last_error_code = code
             operation.claim_token = None
             operation.lease_expires_at = None

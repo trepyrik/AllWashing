@@ -50,6 +50,11 @@ class ProviderProtocolError(ProviderError):
     ambiguous = True
 
 
+class ProviderNotFoundError(ProviderError):
+    code = "provider_not_found"
+    public_message = "Payment operation was not found"
+
+
 class ProviderCapabilityError(ProviderError):
     code = "provider_capability_unavailable"
     public_message = "Payment operation is unavailable"

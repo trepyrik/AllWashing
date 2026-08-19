@@ -10,6 +10,7 @@ from app.core.config import Settings
 from app.integrations.payment_provider.base import (
     PaymentStatusExpectation,
     ProviderOperationOutcome,
+    ProviderOperationState,
     ProviderPaymentState,
 )
 from app.integrations.payment_provider.bepaid import BePaidPaymentProvider
@@ -677,3 +678,165 @@ async def test_financial_authentication_failure_is_mapped_safely(
             await perform_financial_operation(provider, operation_type)
     assert "raw provider details" not in repr(error.value)
     assert SECRET_KEY not in repr(error.value)
+
+
+@pytest.mark.parametrize("operation_type", ["capture", "void"])
+@pytest.mark.parametrize(
+    ("provider_status", "expected_state"),
+    [
+        ("successful", ProviderOperationState.SUCCESSFUL),
+        ("failed", ProviderOperationState.FAILED),
+        ("incomplete", ProviderOperationState.INCOMPLETE),
+        ("future-status", ProviderOperationState.UNKNOWN),
+    ],
+)
+@pytest.mark.asyncio
+async def test_operation_uid_query_returns_only_normalized_facts(
+    operation_type: str,
+    provider_status: str,
+    expected_state: ProviderOperationState,
+) -> None:
+    captured: httpx.Request | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured
+        captured = request
+        return httpx.Response(
+            200,
+            json=financial_response(
+                operation_type,
+                status=provider_status,
+                credit_card={"number": "SENSITIVE-CARD", "token": "SENSITIVE-TOKEN"},
+            ),
+        )
+
+    settings = bepaid_settings(payment_max_retries=0)
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(handler)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        result = await provider.query_operation_by_uid(
+            provider_operation_id=OPERATION_UID,
+            request_id=OPERATION_REQUEST_ID,
+        )
+
+    assert captured is not None
+    assert captured.method == "GET"
+    assert captured.url == f"https://gateway.bepaid.by/transactions/{OPERATION_UID}"
+    assert "RequestID" not in captured.headers
+    expected_basic = base64.b64encode(f"{SHOP_ID}:{SECRET_KEY}".encode()).decode()
+    assert captured.headers["Authorization"] == f"Basic {expected_basic}"
+    assert result is not None
+    assert result.status == expected_state
+    assert result.operation_type == operation_type
+    assert result.parent_uid == AUTHORIZATION_UID
+    assert result.amount_minor == 1000
+    assert result.currency == "BYN"
+    assert result.test is True
+    assert result.merchant_id == SHOP_ID
+    assert "SENSITIVE" not in repr(result)
+    assert SECRET_KEY not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_tracking_query_normalizes_every_result_without_selecting_first() -> None:
+    first = financial_response("payment")["transaction"]
+    second = financial_response("capture", uid="second-operation")["transaction"]
+    settings = bepaid_settings(payment_max_retries=0)
+    captured: httpx.Request | None = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured
+        captured = request
+        return httpx.Response(200, json={"transactions": [first, second]})
+
+    async with PaymentHttpClient(
+        settings=settings, transport=httpx.MockTransport(handler)
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        results = await provider.query_operations_by_tracking_id(
+            tracking_id=OPERATION_TRACKING_ID,
+            request_id=OPERATION_REQUEST_ID,
+        )
+
+    assert captured is not None
+    assert captured.url == (
+        f"https://gateway.bepaid.by/v2/transactions/tracking_id/{OPERATION_TRACKING_ID}"
+    )
+    assert [item.operation_type for item in results] == ["payment", "capture"]
+    assert [item.provider_operation_id for item in results] == [OPERATION_UID, "second-operation"]
+
+
+@pytest.mark.parametrize("lookup", ["uid", "tracking"])
+@pytest.mark.asyncio
+async def test_operation_query_maps_not_found_to_empty_result(lookup: str) -> None:
+    settings = bepaid_settings(payment_max_retries=0)
+    async with PaymentHttpClient(
+        settings=settings,
+        transport=httpx.MockTransport(lambda _: httpx.Response(404, json={})),
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        if lookup == "uid":
+            result = await provider.query_operation_by_uid(
+                provider_operation_id=OPERATION_UID,
+                request_id=OPERATION_REQUEST_ID,
+            )
+            assert result is None
+        else:
+            results = await provider.query_operations_by_tracking_id(
+                tracking_id=OPERATION_TRACKING_ID,
+                request_id=OPERATION_REQUEST_ID,
+            )
+            assert results == ()
+
+
+@pytest.mark.parametrize(
+    "transaction",
+    [
+        {},
+        financial_response("capture", amount=True)["transaction"],
+        financial_response("capture", parent_uid=None)["transaction"],
+        financial_response("capture", test="true")["transaction"],
+    ],
+)
+@pytest.mark.asyncio
+async def test_operation_query_rejects_malformed_response(transaction: object) -> None:
+    settings = bepaid_settings(payment_max_retries=0)
+    async with PaymentHttpClient(
+        settings=settings,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"transaction": transaction})
+        ),
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        with pytest.raises(ProviderProtocolError):
+            await provider.query_operation_by_uid(
+                provider_operation_id=OPERATION_UID,
+                request_id=OPERATION_REQUEST_ID,
+            )
+
+
+@pytest.mark.asyncio
+async def test_uid_query_rejects_a_different_returned_uid() -> None:
+    settings = bepaid_settings(payment_max_retries=0)
+    payload = financial_response("capture", uid="different-operation")
+    async with PaymentHttpClient(
+        settings=settings,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload)),
+    ) as client:
+        provider = BePaidPaymentProvider(
+            account=account(), credentials=credentials(), settings=settings, http_client=client
+        )
+        with pytest.raises(ProviderValidationError):
+            await provider.query_operation_by_uid(
+                provider_operation_id=OPERATION_UID,
+                request_id=OPERATION_REQUEST_ID,
+            )
