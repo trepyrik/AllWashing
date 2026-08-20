@@ -1,0 +1,88 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.5
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-allwashing}
+      POSTGRES_USER: ${POSTGRES_USER:-allwashing}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-allwashing} -d ${POSTGRES_DB:-allwashing}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./apps/backend
+    environment:
+      BACKEND_ENV: ${BACKEND_ENV:-development}
+      BACKEND_SECRET_KEY: ${BACKEND_SECRET_KEY:-replace-with-at-least-32-random-characters}
+      BACKEND_DATABASE_URL: ${BACKEND_DATABASE_URL:-postgresql+asyncpg://allwashing:change-me@postgres:5432/allwashing}
+      BACKEND_REDIS_URL: ${BACKEND_REDIS_URL:-redis://redis:6379/0}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}
+      BACKEND_AUTH_DEV_CODE: ${BACKEND_AUTH_DEV_CODE:-000000}
+      BACKEND_ACCESS_TOKEN_MINUTES: ${BACKEND_ACCESS_TOKEN_MINUTES:-15}
+      BACKEND_REFRESH_TOKEN_DAYS: ${BACKEND_REFRESH_TOKEN_DAYS:-30}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  wash-gateway:
+    profiles: ["gateway"]
+    build:
+      context: ./services/wash-gateway
+    environment:
+      GATEWAY_ID: ${GATEWAY_ID:-demo-gateway-1}
+      GATEWAY_BACKEND_URL: ${GATEWAY_BACKEND_URL:-http://backend:8000}
+      GATEWAY_POLL_INTERVAL_SECONDS: ${GATEWAY_POLL_INTERVAL_SECONDS:-5}
+      GATEWAY_DATABASE_PATH: ${GATEWAY_DATABASE_PATH:-/data/gateway.sqlite3}
+    volumes:
+      - gateway_data:/data
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
+  gateway_data:
