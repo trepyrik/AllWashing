@@ -3,6 +3,7 @@ import 'package:all_washing_mobile/core/theme/app_theme.dart';
 import 'package:all_washing_mobile/core/widgets/load_feedback.dart';
 import 'package:all_washing_mobile/features/car_washes/data/car_wash_repository.dart';
 import 'package:all_washing_mobile/features/car_washes/presentation/car_wash_card.dart';
+import 'package:all_washing_mobile/features/payments/presentation/pending_payment_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -69,6 +70,7 @@ class HomeScreen extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 26),
+            const PendingPaymentCard(),
             Container(
               padding: const EdgeInsets.all(22),
               decoration: BoxDecoration(

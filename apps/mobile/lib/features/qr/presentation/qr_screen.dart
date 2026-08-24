@@ -260,10 +260,10 @@ class _QrDetailsContent extends StatelessWidget {
           const SizedBox(height: 20),
           FilledButton.icon(
             onPressed: details.station.isAvailable
-                ? () => context.go('/subscription')
+                ? () => context.push('/station/${details.station.id}/payment')
                 : null,
-            icon: const Icon(Icons.workspace_premium_outlined),
-            label: const Text('Выбрать подписку'),
+            icon: const Icon(Icons.credit_card_rounded),
+            label: const Text('Оплатить картой'),
           ),
         ],
       ),

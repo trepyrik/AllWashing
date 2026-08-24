@@ -1,9 +1,10 @@
 import 'package:all_washing_mobile/core/config/environment.dart';
+import 'package:all_washing_mobile/core/auth/token_store.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final apiClientProvider = Provider<Dio>((ref) {
-  return Dio(
+  final dio = Dio(
     BaseOptions(
       baseUrl: Environment.apiBaseUrl,
       connectTimeout: const Duration(seconds: 8),
@@ -11,6 +12,10 @@ final apiClientProvider = Provider<Dio>((ref) {
       headers: const {'Accept': 'application/json'},
     ),
   );
+  dio.interceptors.add(
+    BearerTokenInterceptor(ref.read(secureStorageProvider)),
+  );
+  return dio;
 });
 
 final backendHealthProvider = FutureProvider<bool>((ref) async {

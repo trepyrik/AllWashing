@@ -1,6 +1,7 @@
 import 'package:all_washing_mobile/features/car_washes/presentation/car_wash_detail_screen.dart';
 import 'package:all_washing_mobile/features/car_washes/presentation/washes_screen.dart';
 import 'package:all_washing_mobile/features/home/presentation/home_screen.dart';
+import 'package:all_washing_mobile/features/payments/presentation/payment_screen.dart';
 import 'package:all_washing_mobile/features/profile/presentation/profile_screen.dart';
 import 'package:all_washing_mobile/features/qr/presentation/qr_screen.dart';
 import 'package:all_washing_mobile/features/shell/presentation/app_shell.dart';
@@ -30,6 +31,14 @@ final appRouter = GoRouter(
       ),
     ),
     GoRoute(path: '/qr', builder: (context, state) => const QrEntryScreen()),
+    GoRoute(
+      path: '/station/:id/payment',
+      builder: (context, state) => PaymentScreen(stationId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/payments/:id/return',
+      builder: (context, state) => PaymentStatusScreen(paymentId: state.pathParameters['id']!),
+    ),
     GoRoute(
       path: '/q/:token',
       builder: (context, state) => QrDetailsScreen(
