@@ -144,3 +144,33 @@ Secret Key, webhook public verification key, a publicly reachable HTTPS webhook 
 public HTTPS return URL. Check only whether each setting is present; never print its value.
 AllWashing must open bePaid's hosted checkout. Do not add raw card fields or automate entry of
 PAN, CVV/CVC, or expiry data in repository code.
+# Integrated local start
+
+Start the persistent services, backend, admin web, and optional equipment gateway without deleting volumes:
+
+```powershell
+docker compose up -d --build
+docker compose --profile gateway up -d wash-gateway
+```
+
+Run the customer web client separately:
+
+```powershell
+cd apps/mobile
+flutter run -d chrome --web-port 8081 --dart-define API_BASE_URL=http://127.0.0.1:8000
+```
+
+Local URLs:
+
+- Backend: `http://127.0.0.1:8000`
+- Swagger/OpenAPI: `http://127.0.0.1:8000/docs`
+- Owner/admin Vue: `http://127.0.0.1:8080`
+- Customer Flutter Web: `http://127.0.0.1:8081`
+
+The default development OTP is controlled by `BACKEND_AUTH_DEV_CODE` (Docker Compose defaults to `000000`). The explicit demo seed creates the fictional platform-admin phone `+375291111111` only when that phone does not already exist; it never changes an existing user's role. The customer app accepts CLIENT users.
+
+Demo data is never automatic. To add the fictional map/subscription examples explicitly:
+
+```powershell
+docker compose exec -T backend python -m scripts.seed_demo
+```

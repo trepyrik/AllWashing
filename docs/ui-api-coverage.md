@@ -2,9 +2,9 @@
 
 This inventory was taken on `feature/app-map-subscriptions` before feature work. It is a source-level audit of every explicit action binding under `apps/mobile/lib/**` and every button, submitted form, and navigation link under `apps/web/src/**`. Repeated controls rendered from data (wash cards, plan cards, stations, tariff choices) are counted once per source declaration. Text inputs are listed with their owning submitted form or filtering action.
 
-Baseline count: **77 interactive source declarations** (32 Flutter and 45 Vue). The implementation column records the starting state; it will be updated with test evidence as work lands. Disabled buttons with a real precondition are considered implemented; prototype dialogs and calls to routes absent from OpenAPI are not.
+Baseline count: **77 interactive source declarations** (32 Flutter and 45 Vue). The large matrix below is deliberately the immutable starting-state audit: its final two columns describe the state found at the starting HEAD, not the completed state. Disabled buttons with a real precondition are considered implemented; prototype dialogs and calls to routes absent from OpenAPI are not.
 
-| Screen | Control/button | Visible text | Current action | Expected behavior | Backend endpoint | Auth | Implemented? | Tested? |
+| Screen | Control/button | Visible text | Current action | Expected behavior | Backend endpoint | Auth | Implemented at baseline? | Tested at baseline? |
 |---|---|---|---|---|---|---|---|---|
 | Flutter auth gate | Phone/code form (1) | Continue / Verify | Requests and verifies OTP | Persist tokens, load profile, resume protected flow | `POST /api/v1/auth/request-code`, `POST /api/v1/auth/verify-code`, `GET /api/v1/users/me` | Public then bearer | Partial: no refresh/profile-wide gate | Widget coverage |
 | Flutter shell | Bottom destinations (1) | Home, Washes, Subscription, Profile | Changes GoRouter location | Map, List, Subscriptions, Profile navigation | Local routing | None | Partial: no Map destination | Covered indirectly |
@@ -70,6 +70,26 @@ Baseline count: **77 interactive source declarations** (32 Flutter and 45 Vue). 
 - Backend reservation and QR resolution do not yet enforce subscription entitlement.
 - The backend logout route currently returns success without session revocation, and neither frontend performs refresh-token recovery.
 
-## Completion rule
+## Final reconciliation
 
-Before handoff this matrix must contain no unexplained `No` rows for existing user-visible actions. Newly introduced controls must be added to this document or covered by one of the explicit dynamic-control rows above. Test status means automated evidence where practical; external navigator/tunnel/provider checkout behavior may be manual acceptance with documented constraints.
+The completed source contains **89 explicit interactive action declarations** by the final static scan (47 Flutter action bindings and 42 Vue form/button/link declarations). Repeated controls generated from washes, stations, plans, filters, and assignments remain grouped as one declaration. The new declarations are primarily the map actions/filters, live subscription purchase/recovery, and platform subscription administration.
+
+| Final area | Real behavior/API | Auth/enforcement | Automated evidence | Final status |
+|---|---|---|---|---|
+| Flutter OTP, restart, refresh, logout, 401 | OTP APIs, secure token storage, one refresh/retry, server revocation | Public OTP then bearer | Backend refresh rotation/revocation integration test; Flutter analysis/build | Implemented |
+| Flutter map markers and selection | Live `/api/v1/car-washes/nearby` DTOs | Optional identity enriches entitlement | Marker/locked and accessible PLUS widget tests | Implemented |
+| Location and manual browsing | Foreground-only geolocation; all denial states retain map/list | Device/browser permission | Granted and denied widget tests | Implemented |
+| Internal route and external navigator | Provider route geometry/polyline plus Google Maps URI | No backend auth | Route success and failure widget tests | Implemented |
+| Map sort/filter/radius/plan | Server query parameters; no client distance manipulation | Optional bearer | Widget parameter test and PostGIS integration tests | Implemented |
+| Wash detail and station selection | Live detail/stations, reservation, payment, status recovery | Bearer; entitlement checked server-side | Existing payment suite plus entitlement bypass tests | Implemented |
+| QR workflow | Manual token entry is retained and explicitly explained; live QR resolve and payment handoff | Bearer; entitlement checked server-side | Backend QR bypass test and existing Flutter coverage | Implemented (camera scanning intentionally unavailable) |
+| Hosted wash payment and top-up | Existing secure APIs and shared checkout launcher, including relative local fake URLs | Bearer, idempotency, signed webhooks | Existing Flutter/backend payment and top-up suites | Implemented |
+| Profile | Live `/api/v1/users/me`, real role/phone, logout | Bearer | Auth/backend integration and client build | Implemented |
+| Subscription catalog/current plan | Live catalog/current entitlement | Optional catalog, bearer current plan | Backend catalog/domain tests and Flutter widget tests | Implemented |
+| Subscription purchase/recovery | Plan ID only, stable idempotency, hosted checkout, backend polling | Bearer; price/provider server-owned | Backend purchase/activation/failure tests and Flutter checkout/poll/failure tests | Implemented |
+| Vue OTP and logout | Backend OTP, profile role check, refresh rotation, logout revocation | Owner/platform routing | Backend auth test; Vue typecheck/build | Implemented |
+| Vue owner dashboard/objects | Real tenant-scoped GET and mutation APIs | Owner membership or platform role | Backend regression suite; Vue build | Implemented |
+| Vue subscription administration | Plans, price/account/status, configurable wash assignments | Platform admin only | Authorized/unauthorized backend tests and API unit tests | Implemented |
+| Vue customer QR page | Live preview with explicit customer-app handoff; prototype payment removed | Public preview | Vue build | Implemented product boundary |
+
+There are **zero silent/no-op visible controls** remaining. Controls disabled during loading, for current plans, or for missing server configuration communicate their precondition. External navigation, provider-hosted checkout, clipboard access, and a real bePaid sandbox transaction still require manual browser/provider acceptance; their local application paths are implemented.
