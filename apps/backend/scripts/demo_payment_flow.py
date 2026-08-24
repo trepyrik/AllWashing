@@ -7,9 +7,14 @@ from app.core.database import SessionFactory
 from app.integrations.equipment.fake import FakeEquipmentProvider
 from app.integrations.payment_provider.fake import FakePaymentProvider, sign_fake_webhook
 from app.modules.car_washes.models import CarWash, StationQrCode, StationStatus, WashStation
-from app.modules.equipment.processor import process_available_commands
+from app.modules.equipment.models import EquipmentCommand
+from app.modules.equipment.processor import process_next_command
 from app.modules.payment_accounts.credentials import get_payment_credential_resolver
-from app.modules.payments.models import PaymentTransaction
+from app.modules.payments.models import (
+    PaymentProviderOperation,
+    PaymentProviderOperationType,
+    PaymentTransaction,
+)
 from app.modules.payments.provider_operations import PaymentSettlementProcessor
 from app.modules.payments.schemas import PaymentCreate
 from app.modules.payments.service import create_payment
@@ -26,7 +31,7 @@ async def main() -> None:
     provider = FakePaymentProvider()
     async with SessionFactory() as db:
         await cleanup_expired(db)
-        wash = await db.scalar(select(CarWash).where(CarWash.name == "AllWashing Demo Minsk"))
+        wash = await db.scalar(select(CarWash).where(CarWash.name == "AllWashing Demo Riverside"))
         if wash is None:
             raise RuntimeError("Demo car wash could not be created")
         station = await db.scalar(
@@ -79,14 +84,34 @@ async def main() -> None:
         raw, signature = sign_fake_webhook(payload)
         await db.rollback()
         await process_webhook(db, provider=provider, raw_body=raw, signature=signature)
-        await process_available_commands(
+        command_id = await db.scalar(
+            select(EquipmentCommand.id)
+            .join(WashSession, WashSession.id == EquipmentCommand.wash_session_id)
+            .where(WashSession.payment_id == payment.id)
+        )
+        if command_id is None:
+            raise RuntimeError("START_SESSION command was not queued")
+        await db.rollback()
+        await process_next_command(
             db,
             equipment_provider=FakeEquipmentProvider(),
+            command_id=command_id,
         )
+        operation = await db.scalar(
+            select(PaymentProviderOperation).where(
+                PaymentProviderOperation.payment_id == payment.id,
+                PaymentProviderOperation.operation_type == PaymentProviderOperationType.CAPTURE,
+            )
+        )
+        if operation is None:
+            raise RuntimeError("Wash capture operation was not queued")
+        operation_id = operation.id
+        await db.rollback()
         await PaymentSettlementProcessor(
             db,
             credential_resolver=get_payment_credential_resolver(),
-        ).process_available()
+            operation_id=operation_id,
+        ).process_next()
         await db.refresh(payment)
         session = await db.scalar(select(WashSession).where(WashSession.payment_id == payment.id))
         assert session is not None

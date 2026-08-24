@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+import app.db.models  # noqa: F401
 from app.core.config import AppEnvironment, get_settings
 from app.core.database import SessionFactory
 from app.modules.car_washes.models import (

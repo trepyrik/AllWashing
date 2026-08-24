@@ -174,3 +174,10 @@ Demo data is never automatic. To add the fictional map/subscription examples exp
 ```powershell
 docker compose exec -T backend python -m scripts.seed_demo
 ```
+
+After seeding, the fake-provider acceptance flows can be exercised without card data:
+
+```powershell
+docker compose exec -T backend python -m scripts.demo_payment_flow
+docker compose exec -T backend python -m scripts.demo_subscription_flow
+```
