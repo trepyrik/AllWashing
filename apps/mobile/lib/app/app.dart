@@ -1,4 +1,5 @@
 import 'package:all_washing_mobile/app/router.dart';
+import 'package:all_washing_mobile/core/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 
 class AllWashingApp extends StatelessWidget {
@@ -9,10 +10,7 @@ class AllWashingApp extends StatelessWidget {
     return MaterialApp.router(
       title: 'AllWashing',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1268E5)),
-        useMaterial3: true,
-      ),
+      theme: buildAppTheme(),
       routerConfig: appRouter,
     );
   }

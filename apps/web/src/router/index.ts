@@ -1,13 +1,37 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import OwnerLayout from '@/layouts/OwnerLayout.vue'
 import DashboardView from '@/views/DashboardView.vue'
+import ClientQrView from '@/views/ClientQrView.vue'
 import LoginView from '@/views/LoginView.vue'
+import ObjectsView from '@/views/ObjectsView.vue'
+import { useAuthStore } from '@/stores/auth'
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', redirect: '/owner' },
-    { path: '/login', component: LoginView },
-    { path: '/owner', component: DashboardView },
-    { path: '/admin', component: DashboardView },
+    { path: '/login', name: 'login', component: LoginView },
+    { path: '/q/:token', name: 'client-qr', component: ClientQrView },
+    {
+      path: '/owner',
+      component: OwnerLayout,
+      meta: { requiresAuth: true },
+      children: [
+        { path: '', name: 'owner', component: DashboardView },
+        { path: 'objects', name: 'owner-objects', component: ObjectsView },
+      ],
+    },
+    { path: '/admin', redirect: '/owner' },
   ],
+})
+
+router.beforeEach((to) => {
+  const auth = useAuthStore()
+  if (to.meta.requiresAuth && !auth.isAuthenticated) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  if (to.name === 'login' && auth.isAuthenticated) {
+    return { name: 'owner' }
+  }
+  return true
 })

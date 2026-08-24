@@ -1,0 +1,126 @@
+class CarWash {
+  const CarWash({
+    required this.id,
+    required this.name,
+    required this.city,
+    required this.address,
+    required this.latitude,
+    required this.longitude,
+    required this.isOpen24Hours,
+    required this.minimumPriceMinor,
+    this.distanceMeters,
+  });
+
+  factory CarWash.fromJson(Map<String, dynamic> json) {
+    return CarWash(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      city: json['city'] as String,
+      address: json['address'] as String,
+      latitude: (json['latitude'] as num).toDouble(),
+      longitude: (json['longitude'] as num).toDouble(),
+      isOpen24Hours: json['is_open_24_7'] as bool? ?? false,
+      minimumPriceMinor: (json['minimum_price_minor'] as num?)?.toInt() ?? 0,
+      distanceMeters: (json['distance_meters'] as num?)?.toInt(),
+    );
+  }
+
+  final String id;
+  final String name;
+  final String city;
+  final String address;
+  final double latitude;
+  final double longitude;
+  final bool isOpen24Hours;
+  final int minimumPriceMinor;
+  final int? distanceMeters;
+
+  String get minimumPriceLabel =>
+      '${(minimumPriceMinor / 100).toStringAsFixed(2)} BYN';
+
+  String get distanceLabel {
+    final distance = distanceMeters;
+    if (distance == null) return 'Минск';
+    if (distance < 1000) return '$distance м';
+    return '${(distance / 1000).toStringAsFixed(1)} км';
+  }
+}
+
+class WashStation {
+  const WashStation({
+    required this.id,
+    required this.number,
+    required this.status,
+    this.name,
+  });
+
+  factory WashStation.fromJson(Map<String, dynamic> json) {
+    return WashStation(
+      id: json['id'] as String,
+      number: (json['number'] as num).toInt(),
+      name: json['name'] as String?,
+      status: json['status'] as String,
+    );
+  }
+
+  final String id;
+  final int number;
+  final String? name;
+  final String status;
+
+  bool get isAvailable => status == 'AVAILABLE';
+}
+
+class WashProgram {
+  const WashProgram({
+    required this.id,
+    required this.code,
+    required this.name,
+    required this.priceMinorPerMinute,
+  });
+
+  factory WashProgram.fromJson(Map<String, dynamic> json) {
+    return WashProgram(
+      id: json['program_id'] as String,
+      code: json['program_code'] as String,
+      name: json['program_name'] as String,
+      priceMinorPerMinute: (json['price_minor_per_minute'] as num).toInt(),
+    );
+  }
+
+  final String id;
+  final String code;
+  final String name;
+  final int priceMinorPerMinute;
+
+  String get priceLabel =>
+      '${(priceMinorPerMinute / 100).toStringAsFixed(2)} BYN / мин';
+}
+
+class QrDetails {
+  const QrDetails({
+    required this.version,
+    required this.carWash,
+    required this.station,
+    required this.programs,
+  });
+
+  factory QrDetails.fromJson(Map<String, dynamic> json) {
+    final tariff = json['tariff'] as Map<String, dynamic>?;
+    final rawRates = tariff?['rates'] as List<dynamic>? ?? const [];
+
+    return QrDetails(
+      version: (json['qr_version'] as num).toInt(),
+      carWash: CarWash.fromJson(json['car_wash'] as Map<String, dynamic>),
+      station: WashStation.fromJson(json['station'] as Map<String, dynamic>),
+      programs: rawRates
+          .map((rate) => WashProgram.fromJson(rate as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+
+  final int version;
+  final CarWash carWash;
+  final WashStation station;
+  final List<WashProgram> programs;
+}
