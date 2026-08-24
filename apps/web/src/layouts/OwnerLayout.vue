@@ -16,7 +16,7 @@ const healthQuery = useQuery({
 
 async function logout() {
   try {
-    await api.post('/api/v1/auth/logout')
+    await api.post('/api/v1/auth/logout', auth.refreshToken ? { refresh_token: auth.refreshToken } : undefined)
   } finally {
     auth.clear()
     await router.replace({ name: 'login' })
@@ -40,6 +40,7 @@ async function logout() {
           <RouterLink to="/owner" exact-active-class="is-active">Обзор</RouterLink>
           <RouterLink to="/owner/objects" active-class="is-active">Управление</RouterLink>
           <RouterLink v-if="['PLATFORM_ADMIN', 'SUPER_ADMIN'].includes(auth.user?.role ?? '')" to="/owner/payments" active-class="is-active">Платежи</RouterLink>
+          <RouterLink v-if="['PLATFORM_ADMIN', 'SUPER_ADMIN'].includes(auth.user?.role ?? '')" to="/owner/subscriptions" active-class="is-active">Подписки</RouterLink>
         </nav>
 
         <div class="owner-session">
@@ -49,7 +50,7 @@ async function logout() {
           </span>
           <div class="owner-identity">
             <span>Владелец</span>
-            <strong>{{ auth.user?.username ?? 'admin' }}</strong>
+            <strong>{{ auth.user?.phone ?? '—' }}</strong>
           </div>
           <button class="logout-button" type="button" @click="logout">Выйти</button>
         </div>

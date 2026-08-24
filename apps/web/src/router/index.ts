@@ -6,6 +6,7 @@ import LoginView from '@/views/LoginView.vue'
 import ObjectsView from '@/views/ObjectsView.vue'
 import PaymentStatusView from '@/views/PaymentStatusView.vue'
 import PaymentReturnView from '@/views/PaymentReturnView.vue'
+import SubscriptionsView from '@/views/SubscriptionsView.vue'
 import { useAuthStore } from '@/stores/auth'
 
 export const router = createRouter({
@@ -23,6 +24,7 @@ export const router = createRouter({
         { path: '', name: 'owner', component: DashboardView },
         { path: 'objects', name: 'owner-objects', component: ObjectsView },
         { path: 'payments', name: 'admin-payments', component: PaymentStatusView, meta: { adminOnly: true } },
+        { path: 'subscriptions', name: 'admin-subscriptions', component: SubscriptionsView, meta: { adminOnly: true } },
       ],
     },
     { path: '/admin', redirect: '/owner' },

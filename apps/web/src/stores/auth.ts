@@ -7,7 +7,6 @@ const USER_KEY = 'allwashing.user'
 export type AuthUser = {
   id: string
   phone: string
-  username: string | null
   role: string
   is_active: boolean
 }
