@@ -470,7 +470,7 @@ class PaymentSettlementProcessor:
             capture=capture,
             committed_refund_minor=committed_refund_minor,
         ):
-            self._stop_automatic_retry(operation, payment, now, refund=refund)
+            await self._stop_automatic_retry(operation, payment, now, refund=refund)
             return None
 
         recovered = operation.status == PaymentProviderOperationStatus.PROCESSING
@@ -559,7 +559,7 @@ class PaymentSettlementProcessor:
             return False
         return True
 
-    def _stop_automatic_retry(
+    async def _stop_automatic_retry(
         self,
         operation: PaymentProviderOperation,
         payment: PaymentTransaction | None,
@@ -593,6 +593,12 @@ class PaymentSettlementProcessor:
                 failure_code="settlement_outcome_unknown",
                 failure_message="Payment settlement requires support review",
             )
+        if payment is not None:
+            from app.modules.wash_sessions.top_up_service import (
+                synchronize_top_up_with_payment,
+            )
+
+            await synchronize_top_up_with_payment(self.db, payment)
         add_audit(
             self.db,
             event_type="payment_settlement_retry_stopped",
@@ -742,7 +748,9 @@ class PaymentSettlementProcessor:
                         )
                     _validate_refund_operation_binding(operation, payment, refund, capture)
                 except ConflictError:
-                    self._stop_automatic_retry(operation, payment, datetime.now(UTC), refund=refund)
+                    await self._stop_automatic_retry(
+                        operation, payment, datetime.now(UTC), refund=refund
+                    )
                     if payment.status == PaymentStatus.REFUND_PENDING:
                         PaymentStateMachine.transition(
                             payment,
@@ -776,7 +784,7 @@ class PaymentSettlementProcessor:
                 and operation.provider_operation_id is not None
                 and operation.provider_operation_id != result.provider_operation_id
             ):
-                self._stop_automatic_retry(operation, payment, now, refund=refund)
+                await self._stop_automatic_retry(operation, payment, now, refund=refund)
                 operation.last_error_code = "provider_operation_id_conflict"
                 payment.failure_code = "settlement_reconciliation_mismatch"
                 return
@@ -852,7 +860,7 @@ class PaymentSettlementProcessor:
                     suffix = "unknown_retry_scheduled"
                     settlement_event = "payment_settlement_retry_scheduled"
                 else:
-                    self._stop_automatic_retry(operation, payment, now, refund=refund)
+                    await self._stop_automatic_retry(operation, payment, now, refund=refund)
                     suffix = "unknown"
                     settlement_event = "payment_settlement_unknown"
             from app.modules.wash_sessions.top_up_service import (
