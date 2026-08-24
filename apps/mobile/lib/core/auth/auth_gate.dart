@@ -28,14 +28,26 @@ class _AuthGateState extends ConsumerState<AuthGate> {
       future: _session,
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
         }
         if (snapshot.data!) return widget.child;
-        return _OtpSignIn(
-          onSignedIn: () {
-            ref.read(authSessionProvider.notifier).changed();
-            setState(() => _session = Future.value(true));
-          },
+        return Navigator(
+          onGenerateRoute:
+              (_) => MaterialPageRoute<void>(
+                builder:
+                    (_) => Scaffold(
+                      body: SafeArea(
+                        child: _OtpSignIn(
+                          onSignedIn: () {
+                            ref.read(authSessionProvider.notifier).changed();
+                            setState(() => _session = Future.value(true));
+                          },
+                        ),
+                      ),
+                    ),
+              ),
         );
       },
     );
