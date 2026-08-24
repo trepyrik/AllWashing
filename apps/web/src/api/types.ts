@@ -104,3 +104,30 @@ export type QrResolveResponse = {
   tariff: Tariff | null
   allowed_top_up_amounts_minor: number[]
 }
+
+export type PaymentStatus = {
+  payment_id: string
+  status: string
+  amount_minor: number
+  bonus_amount_minor: number
+  card_amount_minor: number
+  currency: string
+  checkout_url: string | null
+  expires_at: string | null
+  failure_reason: string | null
+  support_reference_id: string | null
+}
+
+export type RefundStatus = {
+  id: string
+  payment_id: string
+  amount_minor: number
+  currency: string
+  reason_code: string
+  reason_text: string | null
+  status: string
+  approved_at: string | null
+  cancelled_at: string | null
+  created_at: string
+  updated_at: string
+}

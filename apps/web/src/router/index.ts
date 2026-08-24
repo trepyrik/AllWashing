@@ -4,6 +4,8 @@ import DashboardView from '@/views/DashboardView.vue'
 import ClientQrView from '@/views/ClientQrView.vue'
 import LoginView from '@/views/LoginView.vue'
 import ObjectsView from '@/views/ObjectsView.vue'
+import PaymentStatusView from '@/views/PaymentStatusView.vue'
+import PaymentReturnView from '@/views/PaymentReturnView.vue'
 import { useAuthStore } from '@/stores/auth'
 
 export const router = createRouter({
@@ -12,6 +14,7 @@ export const router = createRouter({
     { path: '/', redirect: '/owner' },
     { path: '/login', name: 'login', component: LoginView },
     { path: '/q/:token', name: 'client-qr', component: ClientQrView },
+    { path: '/payments/return', name: 'payment-return', component: PaymentReturnView },
     {
       path: '/owner',
       component: OwnerLayout,
@@ -19,6 +22,7 @@ export const router = createRouter({
       children: [
         { path: '', name: 'owner', component: DashboardView },
         { path: 'objects', name: 'owner-objects', component: ObjectsView },
+        { path: 'payments', name: 'admin-payments', component: PaymentStatusView, meta: { adminOnly: true } },
       ],
     },
     { path: '/admin', redirect: '/owner' },
@@ -29,6 +33,9 @@ router.beforeEach((to) => {
   const auth = useAuthStore()
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
     return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  if (to.meta.adminOnly && !['PLATFORM_ADMIN', 'SUPER_ADMIN'].includes(auth.user?.role ?? '')) {
+    return { name: 'owner' }
   }
   if (to.name === 'login' && auth.isAuthenticated) {
     return { name: 'owner' }
