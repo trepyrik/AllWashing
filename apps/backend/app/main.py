@@ -14,7 +14,7 @@ from app.core.correlation import normalize_or_create_request_id, reset_request_i
 from app.core.database import engine
 from app.core.errors import DomainError
 from app.core.logging import configure_logging
-from app.core.redis_client import get_redis
+from app.core.redis_client import close_redis
 from app.integrations.payment_provider.factory import ensure_payment_startup_ready
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
@@ -27,6 +27,8 @@ from app.modules.payments.refund_router import router as payment_refund_admin_ro
 from app.modules.payments.router import router as payments_router
 from app.modules.payments.webhook_router import router as payment_webhook_router
 from app.modules.reservations.router import router as reservations_router
+from app.modules.subscriptions.admin_router import router as subscription_admin_router
+from app.modules.subscriptions.router import router as subscriptions_router
 from app.modules.users.router import router as users_router
 from app.modules.wash_sessions.router import router as wash_sessions_router
 
@@ -55,7 +57,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     ensure_payment_startup_ready(settings)
     logger.info("application_started", environment=settings.env.value)
     yield
-    await get_redis().aclose()
+    await close_redis()
     await engine.dispose()
     logger.info("application_stopped")
 
@@ -122,4 +124,6 @@ if not settings.is_production:
     app.include_router(payment_dev_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(reservations_router, prefix="/api/v1")
+app.include_router(subscriptions_router, prefix="/api/v1")
+app.include_router(subscription_admin_router, prefix="/api/v1")
 app.include_router(wash_sessions_router, prefix="/api/v1")

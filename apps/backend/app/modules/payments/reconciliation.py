@@ -483,11 +483,9 @@ class PaymentReconciliationProcessor:
                     refund.status = RefundStatus.UNKNOWN
                     refund.updated_at = now
                 event = "payment_reconciliation_pending"
-            from app.modules.wash_sessions.top_up_service import (
-                synchronize_top_up_with_payment,
-            )
+            from app.modules.payments.lifecycle import synchronize_purpose_state
 
-            await synchronize_top_up_with_payment(self.db, payment)
+            await synchronize_purpose_state(self.db, payment)
             add_audit(
                 self.db,
                 event_type=event,
@@ -632,9 +630,9 @@ class PaymentReconciliationProcessor:
             refund.status = RefundStatus.MANUAL_REVIEW
             refund.updated_at = now
         self._move_payment_to_review(payment, code="settlement_reconciliation_mismatch")
-        from app.modules.wash_sessions.top_up_service import synchronize_top_up_with_payment
+        from app.modules.payments.lifecycle import synchronize_purpose_state
 
-        await synchronize_top_up_with_payment(self.db, payment)
+        await synchronize_purpose_state(self.db, payment)
         add_audit(
             self.db,
             event_type=event,
@@ -665,9 +663,9 @@ class PaymentReconciliationProcessor:
             refund.updated_at = now
         if payment is not None:
             self._move_payment_to_review(payment, code="settlement_reconciliation_exhausted")
-            from app.modules.wash_sessions.top_up_service import synchronize_top_up_with_payment
+            from app.modules.payments.lifecycle import synchronize_purpose_state
 
-            await synchronize_top_up_with_payment(self.db, payment)
+            await synchronize_purpose_state(self.db, payment)
         add_audit(
             self.db,
             event_type=(

@@ -21,6 +21,12 @@ from app.modules.payments.models import (
     Refund,
 )
 from app.modules.reservations.models import StationReservation
+from app.modules.subscriptions.models import (
+    SubscriptionOrder,
+    SubscriptionPlan,
+    SubscriptionPlanCarWash,
+    UserSubscription,
+)
 from app.modules.users.models import User
 from app.modules.wash_sessions.models import WashSession, WashSessionTopUp
 
@@ -37,10 +43,14 @@ __all__ = [
     "Refund",
     "StationQrCode",
     "StationReservation",
+    "SubscriptionOrder",
+    "SubscriptionPlan",
+    "SubscriptionPlanCarWash",
     "TariffPlan",
     "TariffRate",
     "TariffVersion",
     "User",
+    "UserSubscription",
     "WashProgram",
     "WashSession",
     "WashSessionTopUp",

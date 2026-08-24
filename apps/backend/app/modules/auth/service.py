@@ -1,5 +1,7 @@
 import hashlib
 import secrets
+from datetime import UTC, datetime
+from uuid import UUID
 
 import phonenumbers
 from fastapi import HTTPException, status
@@ -8,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.secrets import application_secret
-from app.core.security import create_token, decode_token
+from app.core.security import TokenType, create_token, decode_token_payload
 from app.modules.auth.schemas import TokenPair
 from app.modules.users.repository import get_or_create_user
 
@@ -59,8 +61,20 @@ async def verify_code(db: AsyncSession, redis: Redis, raw_phone: str, code: str)
     )
 
 
-def refresh_tokens(refresh_token: str) -> TokenPair:
-    user_id = decode_token(refresh_token, expected_type="refresh")
+async def revoke_token(redis: Redis, token: str, *, expected_type: TokenType) -> None:
+    payload = decode_token_payload(token, expected_type=expected_type)
+    ttl = max(1, int(float(payload["exp"]) - datetime.now(UTC).timestamp()))
+    await redis.setex(f"jwt:revoked:{payload['jti']}", ttl, "1")
+
+
+async def refresh_tokens(redis: Redis, refresh_token: str) -> TokenPair:
+    payload = decode_token_payload(refresh_token, expected_type="refresh")
+    if await redis.exists(f"jwt:revoked:{payload['jti']}"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token was revoked"
+        )
+    await revoke_token(redis, refresh_token, expected_type="refresh")
+    user_id = UUID(str(payload["sub"]))
     return TokenPair(
         access_token=create_token(subject=user_id, token_type="access"),
         refresh_token=create_token(subject=user_id, token_type="refresh"),

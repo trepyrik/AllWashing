@@ -93,6 +93,11 @@ from app.modules.payments.webhook_router import get_bepaid_webhook_credential_re
 from app.modules.payments.webhook_service import process_webhook
 from app.modules.reservations.models import StationReservation
 from app.modules.reservations.service import create_reservation
+from app.modules.subscriptions.models import (
+    SubscriptionPlan,
+    SubscriptionPlanCarWash,
+    SubscriptionPlanCode,
+)
 from app.modules.users.models import User, UserRole
 from app.modules.wash_sessions.models import WashSession, WashSessionStatus
 
@@ -165,6 +170,11 @@ async def make_domain(
             activated_at=datetime.now(UTC),
         )
         db.add(account)
+        free_plan = await db.scalar(
+            select(SubscriptionPlan).where(SubscriptionPlan.code == SubscriptionPlanCode.FREE)
+        )
+        assert free_plan is not None
+        db.add(SubscriptionPlanCarWash(plan_id=free_plan.id, car_wash_id=wash.id))
         program = WashProgram(car_wash_id=wash.id, code="WATER", name="Water")
         db.add(program)
         await db.flush()

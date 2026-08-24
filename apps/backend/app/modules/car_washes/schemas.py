@@ -33,6 +33,15 @@ class CarWashResponse(BaseModel):
     is_open_24_7: bool
     minimum_price_minor: int
     distance_meters: int | None = None
+    required_plan: str = "MAX"
+    current_plan: str = "FREE"
+    is_accessible: bool = False
+    available_stations_count: int = 0
+    stations_count: int = 0
+
+
+class CarWashDetailResponse(CarWashResponse):
+    stations: list[StationResponse] = []
 
 
 class CompanyCreate(BaseModel):
@@ -93,3 +102,17 @@ class QrResolveResponse(BaseModel):
     station: StationResponse
     tariff: TariffVersionResponse | None
     allowed_top_up_amounts_minor: list[int]
+
+
+class OwnerCarWashOverview(BaseModel):
+    car_wash: CarWashResponse
+    stations: list[StationResponse]
+    tariff: TariffVersionResponse | None
+
+
+class OwnerDashboardResponse(BaseModel):
+    car_washes_count: int
+    stations_count: int
+    available_stations_count: int
+    gmv_minor: int
+    errors_count: int

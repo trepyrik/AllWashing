@@ -7,6 +7,7 @@ from app.core.errors import ConflictError
 from app.modules.audit.service import add_audit
 from app.modules.payments.models import (
     PaymentProviderOperationType,
+    PaymentPurpose,
     PaymentStatus,
     PaymentTransaction,
 )
@@ -80,6 +81,12 @@ class PaymentStateMachine:
                 f"Expected payment status {expected_status.value}",
             )
         allowed = ALLOWED_TRANSITIONS.get(expected_status, set())
+        if (
+            expected_status == PaymentStatus.AUTHORIZED
+            and new_status == PaymentStatus.CAPTURE_PENDING
+            and payment.purpose == PaymentPurpose.SUBSCRIPTION_PURCHASE
+        ):
+            allowed = allowed | {PaymentStatus.CAPTURE_PENDING}
         if new_status == PaymentStatus.MANUAL_REVIEW and expected_status in MANUAL_REVIEW_FROM:
             allowed = allowed | {PaymentStatus.MANUAL_REVIEW}
         if new_status not in allowed:

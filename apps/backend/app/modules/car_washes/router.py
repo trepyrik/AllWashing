@@ -1,11 +1,13 @@
-from math import asin, cos, radians, sin, sqrt
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.database import SessionFactory
+from app.core.database import SessionFactory, get_db
+from app.core.dependencies import get_optional_current_user
 from app.modules.car_washes.models import (
     CarWash,
     StationQrCode,
@@ -14,55 +16,173 @@ from app.modules.car_washes.models import (
     WashStation,
 )
 from app.modules.car_washes.schemas import (
+    CarWashDetailResponse,
     CarWashResponse,
     QrResolveResponse,
     StationResponse,
     TariffRateResponse,
     TariffVersionResponse,
 )
+from app.modules.subscriptions.models import (
+    SubscriptionPlan,
+    SubscriptionPlanCarWash,
+    SubscriptionPlanCode,
+)
+from app.modules.subscriptions.service import (
+    PLAN_LEVEL,
+    get_effective_subscription,
+    require_wash_access,
+)
+from app.modules.users.models import User
 
 router = APIRouter(tags=["car-washes"])
+Db = Annotated[AsyncSession, Depends(get_db)]
+OptionalUser = Annotated[User | None, Depends(get_optional_current_user)]
 
 
-def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
-    radius = 6_371_000
-    d_lat = radians(lat2 - lat1)
-    d_lon = radians(lon2 - lon1)
-    a = sin(d_lat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(d_lon / 2) ** 2
-    return round(2 * radius * asin(sqrt(a)))
+async def _required_plans(
+    db: AsyncSession, wash_ids: list[UUID]
+) -> dict[UUID, SubscriptionPlanCode]:
+    rows = (
+        await db.execute(
+            select(SubscriptionPlanCarWash.car_wash_id, SubscriptionPlan.code)
+            .join(SubscriptionPlan, SubscriptionPlan.id == SubscriptionPlanCarWash.plan_id)
+            .where(
+                SubscriptionPlanCarWash.car_wash_id.in_(wash_ids),
+                SubscriptionPlan.is_active.is_(True),
+            )
+        )
+    ).all()
+    result = {wash_id: SubscriptionPlanCode.MAX for wash_id in wash_ids}
+    for wash_id, code in rows:
+        if PLAN_LEVEL[code] < PLAN_LEVEL[result[wash_id]]:
+            result[wash_id] = code
+    return result
+
+
+def _wash_response(
+    wash: CarWash,
+    *,
+    distance_meters: int | None,
+    available_count: int,
+    station_count: int,
+    current: SubscriptionPlanCode,
+    required: SubscriptionPlanCode,
+) -> CarWashResponse:
+    item = CarWashResponse.model_validate(wash)
+    item.distance_meters = distance_meters
+    item.available_stations_count = available_count
+    item.stations_count = station_count
+    item.current_plan = current.value
+    item.required_plan = required.value
+    item.is_accessible = PLAN_LEVEL[current] >= PLAN_LEVEL[required]
+    return item
 
 
 @router.get("/car-washes/nearby", response_model=list[CarWashResponse])
 async def nearby(
-    lat: float = Query(ge=-90, le=90),
-    lon: float = Query(ge=-180, le=180),
+    db: Db,
+    user: OptionalUser,
+    lat: float | None = Query(default=None, ge=-90, le=90),
+    lon: float | None = Query(default=None, ge=-180, le=180),
     radius: int = Query(default=10_000, ge=100, le=100_000),
+    sort: Literal["recommended", "nearest", "access", "price"] = "recommended",
+    access: Literal["all", "mine"] = "all",
+    plan: SubscriptionPlanCode | None = None,
 ) -> list[CarWashResponse]:
-    async with SessionFactory() as session:
-        washes = list(
-            (await session.scalars(select(CarWash).where(CarWash.is_active.is_(True)))).all()
+    if (lat is None) != (lon is None):
+        raise HTTPException(status_code=422, detail="lat and lon must be supplied together")
+    available_count = func.count(WashStation.id).filter(WashStation.status == "AVAILABLE")
+    station_count = func.count(WashStation.id)
+    distance = None
+    query = (
+        select(
+            CarWash, available_count.label("available_count"), station_count.label("station_count")
         )
-    result = []
-    for wash in washes:
-        distance = haversine_meters(lat, lon, wash.latitude, wash.longitude)
-        if distance <= radius:
-            item = CarWashResponse.model_validate(wash)
-            item.distance_meters = distance
-            result.append(item)
-    return sorted(result, key=lambda item: item.distance_meters or 0)
+        .outerjoin(WashStation, WashStation.car_wash_id == CarWash.id)
+        .where(CarWash.is_active.is_(True))
+        .group_by(CarWash.id)
+    )
+    if lat is not None and lon is not None:
+        origin = func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326)
+        wash_point = func.ST_SetSRID(func.ST_MakePoint(CarWash.longitude, CarWash.latitude), 4326)
+        distance = func.ST_DistanceSphere(wash_point, origin)
+        query = query.add_columns(distance.label("distance_meters")).where(distance <= radius)
+    query = query.limit(500)
+    rows = (await db.execute(query)).all()
+    wash_ids = [row[0].id for row in rows]
+    required_by_wash = await _required_plans(db, wash_ids) if wash_ids else {}
+    current = (await get_effective_subscription(db, user.id if user else None)).plan.code
+    result: list[CarWashResponse] = []
+    for row in rows:
+        wash, available, total = row[0], int(row[1]), int(row[2])
+        distance_value = round(float(row[3])) if distance is not None else None
+        required = required_by_wash[wash.id]
+        item = _wash_response(
+            wash,
+            distance_meters=distance_value,
+            available_count=available,
+            station_count=total,
+            current=current,
+            required=required,
+        )
+        if access == "mine" and not item.is_accessible:
+            continue
+        if plan is not None and required != plan:
+            continue
+        result.append(item)
+    if sort == "nearest":
+        result.sort(
+            key=lambda item: (
+                item.distance_meters is None,
+                item.distance_meters or 0,
+                item.name,
+                str(item.id),
+            )
+        )
+    elif sort == "access":
+        result.sort(key=lambda item: (not item.is_accessible, item.name, str(item.id)))
+    elif sort == "price":
+        result.sort(key=lambda item: (item.minimum_price_minor, item.name, str(item.id)))
+    else:
+        result.sort(
+            key=lambda item: (
+                not item.is_accessible,
+                item.available_stations_count == 0,
+                item.distance_meters is None,
+                item.distance_meters or 0,
+                item.name,
+                str(item.id),
+            )
+        )
+    return result
 
 
-@router.get("/car-washes/{car_wash_id}", response_model=CarWashResponse)
-async def get_car_wash(car_wash_id: UUID) -> CarWash:
-    async with SessionFactory() as session:
-        wash = await session.get(CarWash, car_wash_id)
+@router.get("/car-washes/{car_wash_id}", response_model=CarWashDetailResponse)
+async def get_car_wash(car_wash_id: UUID, db: Db, user: OptionalUser) -> CarWashDetailResponse:
+    wash = await db.scalar(
+        select(CarWash).where(CarWash.id == car_wash_id).options(selectinload(CarWash.stations))
+    )
     if wash is None or not wash.is_active:
         raise HTTPException(status_code=404, detail="Car wash not found")
-    return wash
+    current = (await get_effective_subscription(db, user.id if user else None)).plan.code
+    required = (await _required_plans(db, [wash.id]))[wash.id]
+    base = _wash_response(
+        wash,
+        distance_meters=None,
+        available_count=sum(station.status.value == "AVAILABLE" for station in wash.stations),
+        station_count=len(wash.stations),
+        current=current,
+        required=required,
+    )
+    return CarWashDetailResponse(
+        **base.model_dump(),
+        stations=[StationResponse.model_validate(item) for item in wash.stations],
+    )
 
 
 @router.get("/qr/{token}", response_model=QrResolveResponse)
-async def resolve_qr(token: str) -> QrResolveResponse:
+async def resolve_qr(token: str, user: OptionalUser) -> QrResolveResponse:
     async with SessionFactory() as session:
         qr = await session.scalar(
             select(StationQrCode)
@@ -73,6 +193,7 @@ async def resolve_qr(token: str) -> QrResolveResponse:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR code not found")
         station = qr.station
         wash = station.car_wash
+        await require_wash_access(session, user_id=user.id if user else None, car_wash_id=wash.id)
         tariff_response = None
         if station.active_tariff_version_id:
             version = await session.scalar(
@@ -99,7 +220,16 @@ async def resolve_qr(token: str) -> QrResolveResponse:
                 )
         return QrResolveResponse(
             qr_version=qr.version,
-            car_wash=CarWashResponse.model_validate(wash),
+            car_wash=_wash_response(
+                wash,
+                distance_meters=None,
+                available_count=1 if station.status.value == "AVAILABLE" else 0,
+                station_count=1,
+                current=(
+                    await get_effective_subscription(session, user.id if user else None)
+                ).plan.code,
+                required=(await _required_plans(session, [wash.id]))[wash.id],
+            ),
             station=StationResponse.model_validate(station),
             tariff=tariff_response,
             allowed_top_up_amounts_minor=[500, 1000, 1500, 2000],

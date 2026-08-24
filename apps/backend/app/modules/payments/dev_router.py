@@ -7,11 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.dependencies import get_current_user
 from app.core.errors import NotFoundError
 from app.integrations.payment_provider.factory import get_payment_provider
 from app.integrations.payment_provider.fake import sign_fake_webhook
-from app.modules.payments.models import PaymentTransaction
+from app.modules.equipment.models import EquipmentCommand
+from app.modules.payments.models import PaymentProviderOperation, PaymentTransaction
 from app.modules.payments.webhook_service import process_webhook
+from app.modules.users.models import User, UserRole
 
 router = APIRouter(
     prefix="/dev/fake-payments",
@@ -51,6 +54,7 @@ async def _simulate(
     )
 
 
+@router.get("/{payment_id}/authorize", include_in_schema=False)
 @router.post("/{payment_id}/authorize")
 async def authorize(
     payment_id: UUID, db: Annotated[AsyncSession, Depends(get_db)]
@@ -87,3 +91,59 @@ async def duplicate(
     first = await _simulate(db, payment_id, "authorization.succeeded", event_id=duplicate_id)
     second = await _simulate(db, payment_id, "authorization.succeeded", event_id=duplicate_id)
     return {"status": str(first["status"]), "duplicate": bool(second["duplicate"])}
+
+
+@router.get("/{payment_id}/diagnostics")
+async def diagnostics(
+    payment_id: UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, object]:
+    """Safe local lifecycle visibility; this router is absent in production."""
+    _ensure_dev()
+    payment = await db.get(PaymentTransaction, payment_id)
+    if payment is None or (
+        payment.user_id != user.id
+        and user.role not in {UserRole.PLATFORM_ADMIN, UserRole.SUPER_ADMIN}
+    ):
+        raise NotFoundError("payment_not_found", "Payment not found")
+    operations = list(
+        (
+            await db.scalars(
+                select(PaymentProviderOperation).where(
+                    PaymentProviderOperation.payment_id == payment.id
+                )
+            )
+        ).all()
+    )
+    commands = (
+        list(
+            (
+                await db.scalars(
+                    select(EquipmentCommand).where(
+                        EquipmentCommand.wash_session_id == payment.wash_session_id
+                    )
+                )
+            ).all()
+        )
+        if payment.wash_session_id is not None
+        else []
+    )
+    return {
+        "payment_id": str(payment.id),
+        "purpose": payment.purpose.value,
+        "status": payment.status.value,
+        "provider": payment.provider,
+        "provider_payment_id": payment.provider_payment_id,
+        "provider_transaction_id": payment.provider_transaction_id,
+        "created_at": payment.created_at.isoformat(),
+        "updated_at": payment.updated_at.isoformat(),
+        "equipment_commands": [
+            {"type": command.command_type.value, "status": command.status.value}
+            for command in commands
+        ],
+        "provider_operations": [
+            {"type": operation.operation_type.value, "status": operation.status.value}
+            for operation in operations
+        ],
+    }

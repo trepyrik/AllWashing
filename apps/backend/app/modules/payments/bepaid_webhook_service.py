@@ -30,16 +30,17 @@ from app.modules.payment_accounts.models import (
     PaymentProviderAccountMode,
     PaymentProviderAccountStatus,
 )
+from app.modules.payments.lifecycle import (
+    continue_after_trusted_authorization,
+    synchronize_purpose_state,
+)
 from app.modules.payments.models import (
     PaymentEvent,
     PaymentEventProcessingStatus,
-    PaymentPurpose,
     PaymentStatus,
     PaymentTransaction,
 )
 from app.modules.payments.state_machine import PaymentStateMachine
-from app.modules.wash_sessions.service import create_initial_session_and_command
-from app.modules.wash_sessions.top_up_service import authorize_top_up_and_create_command
 
 logger = structlog.get_logger()
 
@@ -214,9 +215,7 @@ async def _manual_review(
         entity_id=event.id,
         data={"reason": reason, "payment_id": str(payment.id), "provider": "bepaid"},
     )
-    from app.modules.wash_sessions.top_up_service import synchronize_top_up_with_payment
-
-    await synchronize_top_up_with_payment(db, payment)
+    await synchronize_purpose_state(db, payment)
 
 
 async def _process_verified_event(
@@ -307,10 +306,7 @@ async def _process_verified_event(
                 new_status=PaymentStatus.AUTHORIZED,
                 db=db,
             )
-            if payment.purpose == PaymentPurpose.SESSION_TOP_UP:
-                await authorize_top_up_and_create_command(db, payment)
-            else:
-                await create_initial_session_and_command(db, payment)
+            await continue_after_trusted_authorization(db, payment)
             add_audit(
                 db,
                 event_type="payment_authorization_confirmed",
@@ -320,10 +316,7 @@ async def _process_verified_event(
                 data={"provider": "bepaid", "provider_event_id": verified.provider_event_id},
             )
         elif payment.status == PaymentStatus.AUTHORIZED:
-            if payment.purpose == PaymentPurpose.SESSION_TOP_UP:
-                await authorize_top_up_and_create_command(db, payment)
-            else:
-                await create_initial_session_and_command(db, payment)
+            await continue_after_trusted_authorization(db, payment)
         elif payment.status not in SUCCESS_IDEMPOTENT_STATES:
             await _manual_review(db, payment, event, "provider_state_conflict")
             event.processed_at = datetime.now(UTC)
@@ -338,9 +331,7 @@ async def _process_verified_event(
                 failure_code="authorization_failed",
                 failure_message="Payment authorization failed",
             )
-            from app.modules.wash_sessions.top_up_service import synchronize_top_up_with_payment
-
-            await synchronize_top_up_with_payment(db, payment)
+            await synchronize_purpose_state(db, payment)
         elif payment.status != PaymentStatus.FAILED:
             await _manual_review(db, payment, event, "provider_state_conflict")
             event.processed_at = datetime.now(UTC)

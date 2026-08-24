@@ -30,14 +30,20 @@ def create_token(*, subject: UUID, token_type: TokenType) -> str:
     return jwt.encode(payload, application_secret(settings), algorithm=ALGORITHM)
 
 
-def decode_token(token: str, *, expected_type: TokenType) -> UUID:
+def decode_token_payload(token: str, *, expected_type: TokenType) -> dict[str, Any]:
     try:
         payload = jwt.decode(token, application_secret(), algorithms=[ALGORITHM])
         if payload.get("type") != expected_type:
             raise ValueError("unexpected token type")
-        return UUID(str(payload["sub"]))
+        UUID(str(payload["sub"]))
+        UUID(str(payload["jti"]))
+        return payload
     except (jwt.PyJWTError, ValueError, KeyError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
         ) from exc
+
+
+def decode_token(token: str, *, expected_type: TokenType) -> UUID:
+    return UUID(str(decode_token_payload(token, expected_type=expected_type)["sub"]))

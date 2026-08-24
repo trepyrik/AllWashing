@@ -18,6 +18,7 @@ from app.modules.car_washes.schemas import (
 from app.modules.reservations import repository
 from app.modules.reservations.models import ReservationStatus, StationReservation
 from app.modules.reservations.schemas import ReservationResponse
+from app.modules.subscriptions.service import require_wash_access
 
 ALLOWED_PAYMENT_AMOUNTS_MINOR = [500, 1000, 1500, 2000]
 
@@ -71,6 +72,7 @@ async def create_reservation(
             raise ConflictError("station_unavailable", "Station is not available")
         if not station.car_wash.is_active:
             raise ConflictError("car_wash_disabled", "Car wash is disabled")
+        await require_wash_access(db, user_id=user_id, car_wash_id=station.car_wash_id)
         if station.active_tariff_version_id is None:
             raise ConflictError("tariff_unavailable", "No active tariff is configured")
         tariff = await repository.get_tariff_snapshot(db, station.active_tariff_version_id)

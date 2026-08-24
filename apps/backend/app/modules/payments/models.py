@@ -45,6 +45,7 @@ class PaymentStatus(StrEnum):
 class PaymentPurpose(StrEnum):
     WASH_START = "WASH_START"
     SESSION_TOP_UP = "SESSION_TOP_UP"
+    SUBSCRIPTION_PURCHASE = "SUBSCRIPTION_PURCHASE"
 
 
 class PaymentTransaction(Base):
@@ -66,11 +67,11 @@ class PaymentTransaction(Base):
     company_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("companies.id"), index=True
     )
-    car_wash_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("car_washes.id"), index=True
+    car_wash_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("car_washes.id"), index=True, nullable=True
     )
-    station_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True
+    station_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("wash_stations.id"), index=True, nullable=True
     )
     reservation_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("station_reservations.id"), unique=True, nullable=True
@@ -81,11 +82,18 @@ class PaymentTransaction(Base):
         nullable=True,
         index=True,
     )
+    subscription_order_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("subscription_orders.id", ondelete="RESTRICT"),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
     purpose: Mapped[PaymentPurpose] = mapped_column(
         Enum(PaymentPurpose, name="payment_purpose"), default=PaymentPurpose.WASH_START, index=True
     )
-    tariff_version_id: Mapped[UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("tariff_versions.id")
+    tariff_version_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tariff_versions.id"), nullable=True
     )
     provider: Mapped[str] = mapped_column(String(32))
     provider_account_id: Mapped[UUID | None] = mapped_column(

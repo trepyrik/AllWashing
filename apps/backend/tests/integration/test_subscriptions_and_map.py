@@ -1,0 +1,451 @@
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.core.config import get_settings
+from app.core.database import SessionFactory
+from app.core.dependencies import get_current_user
+from app.core.errors import ForbiddenError
+from app.integrations.payment_provider.fake import FakePaymentProvider
+from app.main import app
+from app.modules.car_washes.models import (
+    CarWash,
+    Company,
+    CompanyStatus,
+    StationQrCode,
+    TariffPlan,
+    TariffVersion,
+    TariffVersionStatus,
+    WashStation,
+)
+from app.modules.payment_accounts.models import (
+    PaymentProviderAccount,
+    PaymentProviderAccountMode,
+    PaymentProviderAccountStatus,
+)
+from app.modules.payments.models import PaymentStatus, PaymentTransaction
+from app.modules.payments.state_machine import PaymentStateMachine
+from app.modules.reservations.service import create_reservation
+from app.modules.subscriptions.models import (
+    SubscriptionOrder,
+    SubscriptionOrderStatus,
+    SubscriptionPlan,
+    SubscriptionPlanCarWash,
+    SubscriptionPlanCode,
+    UserSubscription,
+    UserSubscriptionStatus,
+)
+from app.modules.subscriptions.service import (
+    access_for_wash,
+    authorize_purchase_and_enqueue_capture,
+    catalog,
+    create_purchase,
+    get_effective_subscription,
+    get_plan_by_code,
+    synchronize_subscription_with_payment,
+)
+from app.modules.users.models import User, UserRole
+
+pytestmark = pytest.mark.integration
+
+
+async def make_user(*, role: UserRole = UserRole.CLIENT) -> User:
+    async with SessionFactory() as db:
+        user = User(phone=f"+37529{uuid4().int % 10_000_000:07d}", role=role)
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+        return user
+
+
+async def make_wash(
+    *, latitude: float = 0.0, longitude: float = 0.0
+) -> tuple[CarWash, WashStation, StationQrCode]:
+    async with SessionFactory() as db:
+        company = Company(name=f"Subscription Company {uuid4()}", status=CompanyStatus.ACTIVE)
+        wash = CarWash(
+            company=company,
+            name=f"Subscription Wash {uuid4()}",
+            city="Demo",
+            address="Demo address",
+            latitude=latitude,
+            longitude=longitude,
+            is_active=True,
+            minimum_price_minor=500,
+        )
+        plan = TariffPlan(name="Main")
+        wash.tariff_plans = [plan]
+        tariff = TariffVersion(
+            version=1,
+            status=TariffVersionStatus.PUBLISHED,
+            effective_from=datetime.now(UTC),
+        )
+        plan.versions = [tariff]
+        station = WashStation(number=1, name="Station")
+        wash.stations = [station]
+        db.add(wash)
+        await db.flush()
+        station.active_tariff_version_id = tariff.id
+        qr = StationQrCode(station_id=station.id)
+        db.add(qr)
+        await db.commit()
+        for item in (wash, station, qr):
+            await db.refresh(item)
+        return wash, station, qr
+
+
+async def assign(wash: CarWash, code: SubscriptionPlanCode) -> SubscriptionPlan:
+    async with SessionFactory() as db:
+        plan = await db.scalar(select(SubscriptionPlan).where(SubscriptionPlan.code == code))
+        assert plan is not None
+        db.add(SubscriptionPlanCarWash(plan_id=plan.id, car_wash_id=wash.id))
+        await db.commit()
+        await db.refresh(plan)
+        return plan
+
+
+async def activate(user: User, code: SubscriptionPlanCode, *, expired: bool = False) -> None:
+    async with SessionFactory() as db:
+        plan = await db.scalar(select(SubscriptionPlan).where(SubscriptionPlan.code == code))
+        assert plan is not None
+        now = datetime.now(UTC)
+        db.add(
+            UserSubscription(
+                user_id=user.id,
+                plan_id=plan.id,
+                status=UserSubscriptionStatus.ACTIVE,
+                starts_at=now - timedelta(days=31 if expired else 1),
+                expires_at=now - timedelta(seconds=1) if expired else now + timedelta(days=29),
+            )
+        )
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_new_user_has_effective_free_plan_and_catalog() -> None:
+    user = await make_user()
+    async with SessionFactory() as db:
+        effective = await get_effective_subscription(db, user.id)
+        plans = await catalog(db, user.id)
+    assert effective.plan.code == SubscriptionPlanCode.FREE
+    assert effective.subscription is None
+    assert [item.code for item in plans] == ["FREE", "PLUS", "MAX"]
+    assert next(item for item in plans if item.code == "FREE").is_current
+
+
+@pytest.mark.asyncio
+async def test_plus_inherits_free_and_plus_but_not_max_only() -> None:
+    user = await make_user()
+    free_wash, _, _ = await make_wash()
+    plus_wash, _, _ = await make_wash(latitude=0.1)
+    max_wash, _, _ = await make_wash(latitude=0.2)
+    await assign(free_wash, SubscriptionPlanCode.FREE)
+    await assign(plus_wash, SubscriptionPlanCode.PLUS)
+    await activate(user, SubscriptionPlanCode.PLUS)
+    async with SessionFactory() as db:
+        free_access = await access_for_wash(db, user_id=user.id, car_wash_id=free_wash.id)
+        plus_access = await access_for_wash(db, user_id=user.id, car_wash_id=plus_wash.id)
+        max_access = await access_for_wash(db, user_id=user.id, car_wash_id=max_wash.id)
+    assert free_access[0] is True
+    assert plus_access[0] is True
+    assert max_access[0] is False
+    assert max_access[2] == SubscriptionPlanCode.MAX
+
+
+@pytest.mark.asyncio
+async def test_max_includes_all_active_washes() -> None:
+    user = await make_user()
+    wash, _, _ = await make_wash()
+    await activate(user, SubscriptionPlanCode.MAX)
+    async with SessionFactory() as db:
+        allowed, current, required = await access_for_wash(db, user_id=user.id, car_wash_id=wash.id)
+    assert allowed is True
+    assert current == SubscriptionPlanCode.MAX
+    assert required == SubscriptionPlanCode.MAX
+
+
+@pytest.mark.asyncio
+async def test_expired_paid_subscription_falls_back_to_free() -> None:
+    user = await make_user()
+    await activate(user, SubscriptionPlanCode.PLUS, expired=True)
+    async with SessionFactory() as db:
+        effective = await get_effective_subscription(db, user.id)
+    assert effective.plan.code == SubscriptionPlanCode.FREE
+    assert effective.subscription is None
+
+
+@pytest.mark.asyncio
+async def test_reservation_and_qr_cannot_bypass_plan_access() -> None:
+    user = await make_user()
+    wash, station, qr = await make_wash(latitude=1.0, longitude=1.0)
+    async with SessionFactory() as db:
+        with pytest.raises(ForbiddenError) as denied:
+            await create_reservation(db, station_id=station.id, user_id=user.id)
+    assert denied.value.code == "subscription_upgrade_required"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(f"/api/v1/qr/{qr.public_token}")
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "subscription_upgrade_required"
+    assert wash.id is not None
+
+
+async def configured_paid_plan(user: User) -> tuple[SubscriptionPlan, PaymentProviderAccount]:
+    async with SessionFactory() as db:
+        company = Company(name=f"Subscription Merchant {uuid4()}", status=CompanyStatus.ACTIVE)
+        db.add(company)
+        await db.flush()
+        account = PaymentProviderAccount(
+            company_id=company.id,
+            provider="fake",
+            provider_mode=PaymentProviderAccountMode.SANDBOX,
+            external_merchant_id=f"subscription-{uuid4()}",
+            credential_reference="fake/test",
+            status=PaymentProviderAccountStatus.ACTIVE,
+            is_default=True,
+            activated_at=datetime.now(UTC),
+        )
+        db.add(account)
+        await db.flush()
+        plan = await db.scalar(
+            select(SubscriptionPlan)
+            .where(SubscriptionPlan.code == SubscriptionPlanCode.PLUS)
+            .with_for_update()
+        )
+        assert plan is not None
+        plan.price_minor = 2990
+        plan.currency = "BYN"
+        plan.duration_days = 30
+        plan.provider_account_id = account.id
+        plan.is_active = True
+        await db.commit()
+        await db.refresh(plan)
+        await db.refresh(account)
+        return plan, account
+
+
+@pytest.mark.asyncio
+async def test_subscription_purchase_is_server_priced_and_idempotent() -> None:
+    user = await make_user()
+    plan, _ = await configured_paid_plan(user)
+    async with SessionFactory() as db:
+        first = await create_purchase(
+            db,
+            user=user,
+            plan_id=plan.id,
+            idempotency_key="subscription-idempotent",
+            provider=FakePaymentProvider(),
+        )
+    async with SessionFactory() as db:
+        replay = await create_purchase(
+            db,
+            user=user,
+            plan_id=plan.id,
+            idempotency_key="subscription-idempotent",
+            provider=FakePaymentProvider(),
+        )
+    assert first.order_id == replay.order_id
+    assert first.payment_id == replay.payment_id
+    assert first.amount_minor == 2990
+    assert first.currency == "BYN"
+
+
+@pytest.mark.asyncio
+async def test_paid_capture_activates_subscription_without_equipment() -> None:
+    user = await make_user()
+    plan, _ = await configured_paid_plan(user)
+    async with SessionFactory() as db:
+        purchase = await create_purchase(
+            db,
+            user=user,
+            plan_id=plan.id,
+            idempotency_key=f"subscription-{uuid4()}",
+            provider=FakePaymentProvider(),
+        )
+    async with SessionFactory() as db, db.begin():
+        payment = await db.get(PaymentTransaction, purchase.payment_id, with_for_update=True)
+        assert payment is not None
+        payment.provider_transaction_id = f"subscription-auth-{uuid4()}"
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus(purchase.payment_status),
+            new_status=PaymentStatus.AUTHORIZED,
+            db=db,
+        )
+        await authorize_purchase_and_enqueue_capture(db, payment)
+        assert payment.status == PaymentStatus.CAPTURE_PENDING
+        assert (
+            await db.scalar(
+                select(UserSubscription).where(UserSubscription.payment_id == payment.id)
+            )
+        ) is None
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus.CAPTURE_PENDING,
+            new_status=PaymentStatus.PAID,
+            db=db,
+        )
+        await synchronize_subscription_with_payment(db, payment)
+    async with SessionFactory() as db:
+        subscription = await db.scalar(
+            select(UserSubscription).where(UserSubscription.payment_id == purchase.payment_id)
+        )
+        order = await db.get(SubscriptionOrder, purchase.order_id)
+    assert subscription is not None
+    assert subscription.status == UserSubscriptionStatus.ACTIVE
+    assert order is not None and order.status == SubscriptionOrderStatus.ACTIVE
+
+
+@pytest.mark.asyncio
+async def test_failed_subscription_payment_never_activates() -> None:
+    user = await make_user()
+    plan, _ = await configured_paid_plan(user)
+    async with SessionFactory() as db:
+        purchase = await create_purchase(
+            db,
+            user=user,
+            plan_id=plan.id,
+            idempotency_key=f"subscription-{uuid4()}",
+            provider=FakePaymentProvider(),
+        )
+    async with SessionFactory() as db, db.begin():
+        payment = await db.get(PaymentTransaction, purchase.payment_id, with_for_update=True)
+        assert payment is not None
+        PaymentStateMachine.transition(
+            payment,
+            expected_status=PaymentStatus(purchase.payment_status),
+            new_status=PaymentStatus.FAILED,
+            db=db,
+        )
+        await synchronize_subscription_with_payment(db, payment)
+    async with SessionFactory() as db:
+        subscription = await db.scalar(
+            select(UserSubscription).where(UserSubscription.payment_id == purchase.payment_id)
+        )
+        order = await db.get(SubscriptionOrder, purchase.order_id)
+    assert subscription is None
+    assert order is not None and order.status == SubscriptionOrderStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_nearby_uses_distance_order_and_plan_filter() -> None:
+    near, _, _ = await make_wash(latitude=-20.0, longitude=-20.0)
+    far, _, _ = await make_wash(latitude=-20.05, longitude=-20.05)
+    await assign(near, SubscriptionPlanCode.FREE)
+    await assign(far, SubscriptionPlanCode.PLUS)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/api/v1/car-washes/nearby",
+            params={"lat": -20.0, "lon": -20.0, "radius": 10_000, "sort": "nearest"},
+        )
+        plus_only = await client.get(
+            "/api/v1/car-washes/nearby",
+            params={
+                "lat": -20.0,
+                "lon": -20.0,
+                "radius": 10_000,
+                "plan": "PLUS",
+            },
+        )
+    assert response.status_code == 200
+    ids = [item["id"] for item in response.json()]
+    assert ids[:2] == [str(near.id), str(far.id)]
+    assert plus_only.status_code == 200
+    assert [item["id"] for item in plus_only.json()] == [str(far.id)]
+
+
+@pytest.mark.asyncio
+async def test_recommended_ranking_prioritizes_access_before_distance() -> None:
+    near_locked, _, _ = await make_wash(latitude=-21.0, longitude=-21.0)
+    farther_free, _, _ = await make_wash(latitude=-21.02, longitude=-21.02)
+    await assign(near_locked, SubscriptionPlanCode.PLUS)
+    await assign(farther_free, SubscriptionPlanCode.FREE)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/api/v1/car-washes/nearby",
+            params={"lat": -21.0, "lon": -21.0, "radius": 10_000, "sort": "recommended"},
+        )
+    assert response.status_code == 200
+    ids = [item["id"] for item in response.json()]
+    assert ids.index(str(farther_free.id)) < ids.index(str(near_locked.id))
+
+
+@pytest.mark.asyncio
+async def test_client_role_cannot_administer_subscription_plans() -> None:
+    user = await make_user()
+    app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/v1/admin/subscriptions/plans")
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_platform_admin_can_update_plan_and_wash_assignments() -> None:
+    admin = await make_user(role=UserRole.PLATFORM_ADMIN)
+    wash, _, _ = await make_wash(latitude=-22.0, longitude=-22.0)
+    async with SessionFactory() as db:
+        plus = await get_plan_by_code(db, SubscriptionPlanCode.PLUS)
+        plus_id = plus.id
+    app.dependency_overrides[get_current_user] = lambda: admin
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            patched = await client.patch(
+                f"/api/v1/admin/subscriptions/plans/{plus_id}",
+                json={"price_minor": 3190, "duration_days": 31},
+            )
+            assigned = await client.put(
+                f"/api/v1/admin/subscriptions/plans/{plus_id}/car-washes",
+                json={"car_wash_ids": [str(wash.id)]},
+            )
+            listed = await client.get(f"/api/v1/admin/subscriptions/plans/{plus_id}/car-washes")
+    finally:
+        app.dependency_overrides.clear()
+    assert patched.status_code == 200
+    assert patched.json()["price_minor"] == 3190
+    assert patched.json()["duration_days"] == 31
+    assert assigned.status_code == 204
+    assert listed.status_code == 200
+    assert listed.json() == [str(wash.id)]
+
+
+@pytest.mark.asyncio
+async def test_otp_refresh_rotation_and_logout_revoke_tokens() -> None:
+    phone = f"+37529{uuid4().int % 10_000_000:07d}"
+    code = get_settings().auth_dev_code
+    assert code is not None
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (
+            await client.post("/api/v1/auth/request-code", json={"phone": phone})
+        ).status_code == 202
+        verified = await client.post(
+            "/api/v1/auth/verify-code", json={"phone": phone, "code": code}
+        )
+        assert verified.status_code == 200
+        tokens = verified.json()
+        rotated = await client.post(
+            "/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+        )
+        assert rotated.status_code == 200
+        assert (
+            await client.post(
+                "/api/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+            )
+        ).status_code == 401
+        new_tokens = rotated.json()
+        logout = await client.post(
+            "/api/v1/auth/logout",
+            json={"refresh_token": new_tokens["refresh_token"]},
+            headers={"Authorization": f"Bearer {new_tokens['access_token']}"},
+        )
+        assert logout.status_code == 204
+        assert (
+            await client.get(
+                "/api/v1/users/me",
+                headers={"Authorization": f"Bearer {new_tokens['access_token']}"},
+            )
+        ).status_code == 401
