@@ -1,4 +1,5 @@
 import 'package:all_washing_mobile/app/router.dart';
+import 'package:all_washing_mobile/core/auth/auth_gate.dart';
 import 'package:all_washing_mobile/core/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 
@@ -12,6 +13,8 @@ class AllWashingApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
       routerConfig: appRouter,
+      builder:
+          (context, child) => AuthGate(child: child ?? const SizedBox.shrink()),
     );
   }
 }

@@ -17,6 +17,7 @@ class _PendingPaymentCardState extends ConsumerState<PendingPaymentCard> {
     super.initState();
     _pending = ref.read(paymentRecoveryStoreProvider).readPendingPayment();
   }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<String?>(
     future: _pending,
@@ -27,9 +28,17 @@ class _PendingPaymentCardState extends ConsumerState<PendingPaymentCard> {
         padding: const EdgeInsets.only(bottom: 22),
         child: ListTile(
           tileColor: const Color(0xFFEAF2FF),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          leading: const Icon(Icons.credit_card_rounded, color: AppColors.primary),
-          title: const Text('Платёж обрабатывается', style: TextStyle(fontWeight: FontWeight.w700)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          leading: const Icon(
+            Icons.credit_card_rounded,
+            color: AppColors.primary,
+          ),
+          title: const Text(
+            'Платёж обрабатывается',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
           subtitle: const Text('Откройте, чтобы восстановить статус.'),
           trailing: const Icon(Icons.chevron_right_rounded),
           onTap: () => context.push('/payments/$paymentId/return'),

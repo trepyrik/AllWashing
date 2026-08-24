@@ -9,16 +9,22 @@ class CarWashRepository {
   final Dio _dio;
 
   Future<List<CarWash>> nearby({
-    double latitude = 53.9006,
-    double longitude = 27.559,
+    double? latitude,
+    double? longitude,
     int radiusMeters = 30000,
+    String sort = 'recommended',
+    String access = 'all',
+    String? plan,
   }) async {
     final response = await _dio.get<List<dynamic>>(
       '/api/v1/car-washes/nearby',
-      queryParameters: {
-        'lat': latitude,
-        'lon': longitude,
+      queryParameters: <String, dynamic>{
+        if (latitude != null) 'lat': latitude,
+        if (longitude != null) 'lon': longitude,
         'radius': radiusMeters,
+        'sort': sort,
+        'access': access,
+        if (plan != null) 'plan': plan,
       },
     );
 
@@ -52,6 +58,9 @@ final carWashByIdProvider = FutureProvider.family<CarWash, String>((ref, id) {
   return ref.read(carWashRepositoryProvider).getById(id);
 });
 
-final qrDetailsProvider = FutureProvider.family<QrDetails, String>((ref, token) {
+final qrDetailsProvider = FutureProvider.family<QrDetails, String>((
+  ref,
+  token,
+) {
   return ref.read(carWashRepositoryProvider).resolveQr(token);
 });

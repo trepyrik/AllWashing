@@ -1,4 +1,5 @@
 import 'package:all_washing_mobile/core/auth/auth_repository.dart';
+import 'package:all_washing_mobile/core/auth/token_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,6 +23,7 @@ class _AuthGateState extends ConsumerState<AuthGate> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(authSessionProvider);
     return FutureBuilder<bool>(
       future: _session,
       builder: (context, snapshot) {
@@ -30,7 +32,10 @@ class _AuthGateState extends ConsumerState<AuthGate> {
         }
         if (snapshot.data!) return widget.child;
         return _OtpSignIn(
-          onSignedIn: () => setState(() => _session = Future.value(true)),
+          onSignedIn: () {
+            ref.read(authSessionProvider.notifier).changed();
+            setState(() => _session = Future.value(true));
+          },
         );
       },
     );
@@ -76,7 +81,11 @@ class _OtpSignInState extends ConsumerState<_OtpSignIn> {
         widget.onSignedIn();
       }
     } catch (_) {
-      if (mounted) setState(() => _error = 'Не удалось выполнить вход. Попробуйте ещё раз.');
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось выполнить вход. Попробуйте ещё раз.',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -87,9 +96,14 @@ class _OtpSignInState extends ConsumerState<_OtpSignIn> {
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        const Text('Войдите для оплаты', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+        const Text(
+          'Войдите в AllWashing',
+          style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+        ),
         const SizedBox(height: 8),
-        const Text('Оплата и активная мойка доступны после входа по номеру телефона.'),
+        const Text(
+          'Карта, подписки и оплата доступны после входа по номеру телефона.',
+        ),
         const SizedBox(height: 20),
         TextField(
           controller: _phone,
@@ -109,12 +123,17 @@ class _OtpSignInState extends ConsumerState<_OtpSignIn> {
         ],
         if (_error != null) ...[
           const SizedBox(height: 8),
-          Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          Text(
+            _error!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
         ],
         const SizedBox(height: 16),
         FilledButton(
           onPressed: _busy ? null : _submit,
-          child: Text(_busy ? 'Подождите…' : (_codeRequested ? 'Войти' : 'Получить код')),
+          child: Text(
+            _busy ? 'Подождите…' : (_codeRequested ? 'Войти' : 'Получить код'),
+          ),
         ),
       ],
     );

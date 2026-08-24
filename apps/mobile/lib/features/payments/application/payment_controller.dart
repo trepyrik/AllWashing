@@ -22,7 +22,13 @@ class PaymentController extends ChangeNotifier {
     required this.launcher,
     required this.recoveryStore,
     this.delay = _delay,
-    this.pollDelays = const [Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 3), Duration(seconds: 5), Duration(seconds: 8)],
+    this.pollDelays = const [
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 3),
+      Duration(seconds: 5),
+      Duration(seconds: 8),
+    ],
   });
 
   final PaymentGateway gateway;
@@ -42,7 +48,9 @@ class PaymentController extends ChangeNotifier {
 
   Future<void> reserve(String stationId) async {
     if (busy || reservation != null) return;
-    await _run(() async => reservation = await gateway.reserveStation(stationId));
+    await _run(
+      () async => reservation = await gateway.reserveStation(stationId),
+    );
   }
 
   Future<void> pay(int amountMinor) async {
@@ -65,7 +73,8 @@ class PaymentController extends ChangeNotifier {
 
   Future<void> recover([String? paymentId]) async {
     if (busy) return;
-    final id = paymentId ?? payment?.id ?? await recoveryStore.readPendingPayment();
+    final id =
+        paymentId ?? payment?.id ?? await recoveryStore.readPendingPayment();
     if (id == null) return;
     await _run(() async => payment = await gateway.getPayment(id));
     if (payment != null && isPaymentTerminal(payment!.status)) {
@@ -80,7 +89,11 @@ class PaymentController extends ChangeNotifier {
     for (final wait in pollDelays) {
       await recover(id);
       final current = payment;
-      if (current == null || isPaymentTerminal(current.status) || current.status == 'MANUAL_REVIEW') return;
+      if (current == null ||
+          isPaymentTerminal(current.status) ||
+          current.status == 'MANUAL_REVIEW') {
+        return;
+      }
       await delay(wait);
     }
     pollingTimedOut = true;
@@ -101,5 +114,6 @@ class PaymentController extends ChangeNotifier {
     }
   }
 
-  static Future<void> _delay(Duration duration) => Future<void>.delayed(duration);
+  static Future<void> _delay(Duration duration) =>
+      Future<void>.delayed(duration);
 }

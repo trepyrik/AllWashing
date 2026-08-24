@@ -13,7 +13,11 @@ final apiClientProvider = Provider<Dio>((ref) {
     ),
   );
   dio.interceptors.add(
-    BearerTokenInterceptor(ref.read(secureStorageProvider)),
+    BearerTokenInterceptor(
+      ref.read(secureStorageProvider),
+      dio,
+      () => ref.read(authSessionProvider.notifier).changed(),
+    ),
   );
   return dio;
 });

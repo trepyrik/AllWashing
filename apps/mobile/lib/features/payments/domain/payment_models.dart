@@ -1,7 +1,20 @@
-enum PaymentOutcome { waiting, checking, startingWash, completing, success, cancelled, failed, review, refunding, refunded }
+enum PaymentOutcome {
+  waiting,
+  checking,
+  startingWash,
+  completing,
+  success,
+  cancelled,
+  failed,
+  review,
+  refunding,
+  refunded,
+}
 
 PaymentOutcome paymentOutcome(String status) => switch (status) {
-  'CREATED' || 'CHECKOUT_PENDING' || 'CUSTOMER_ACTION_REQUIRED' => PaymentOutcome.waiting,
+  'CREATED' ||
+  'CHECKOUT_PENDING' ||
+  'CUSTOMER_ACTION_REQUIRED' => PaymentOutcome.waiting,
   'AUTHORIZATION_PENDING' => PaymentOutcome.checking,
   'AUTHORIZED' || 'EQUIPMENT_START_PENDING' => PaymentOutcome.startingWash,
   'EQUIPMENT_STARTED' || 'CAPTURE_PENDING' => PaymentOutcome.completing,
@@ -27,9 +40,8 @@ String paymentStatusLabel(String status) => switch (paymentOutcome(status)) {
   PaymentOutcome.refunded => 'Средства возвращены',
 };
 
-bool isPaymentTerminal(String status) => const {
-  'PAID', 'CANCELLED', 'FAILED', 'REFUNDED',
-}.contains(status);
+bool isPaymentTerminal(String status) =>
+    const {'PAID', 'CANCELLED', 'FAILED', 'REFUNDED'}.contains(status);
 
 class Reservation {
   const Reservation({
@@ -43,7 +55,8 @@ class Reservation {
     id: json['reservation_id'] as String,
     stationId: json['station_id'] as String,
     status: json['status'] as String,
-    allowedAmountsMinor: (json['allowed_payment_amounts_minor'] as List<dynamic>)
+    allowedAmountsMinor: (json['allowed_payment_amounts_minor']
+            as List<dynamic>)
         .map((value) => (value as num).toInt())
         .toList(growable: false),
   );

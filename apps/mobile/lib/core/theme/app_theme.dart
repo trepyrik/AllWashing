@@ -60,12 +60,14 @@ ThemeData buildAppTheme() {
       labelTextStyle: WidgetStateProperty.resolveWith(
         (states) => TextStyle(
           fontSize: 11,
-          fontWeight: states.contains(WidgetState.selected)
-              ? FontWeight.w700
-              : FontWeight.w500,
-          color: states.contains(WidgetState.selected)
-              ? AppColors.primary
-              : AppColors.muted,
+          fontWeight:
+              states.contains(WidgetState.selected)
+                  ? FontWeight.w700
+                  : FontWeight.w500,
+          color:
+              states.contains(WidgetState.selected)
+                  ? AppColors.primary
+                  : AppColors.muted,
         ),
       ),
     ),

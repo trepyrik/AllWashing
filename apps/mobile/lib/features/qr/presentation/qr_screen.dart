@@ -31,9 +31,10 @@ class _QrEntryScreenState extends State<QrEntryScreen> {
     }
 
     final parsed = Uri.tryParse(raw);
-    final token = parsed != null && parsed.pathSegments.isNotEmpty
-        ? parsed.pathSegments.last
-        : raw;
+    final token =
+        parsed != null && parsed.pathSegments.isNotEmpty
+            ? parsed.pathSegments.last
+            : raw;
 
     if (token.isEmpty || token == 'q') {
       setState(() => _error = 'Не удалось найти токен в этой ссылке.');
@@ -113,15 +114,16 @@ class QrDetailsScreen extends ConsumerWidget {
       appBar: AppBar(title: const Text('Пост мойки')),
       body: qrDetails.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stackTrace) => Padding(
-          padding: const EdgeInsets.all(18),
-          child: LoadFeedback(
-            title: 'QR-код не удалось открыть',
-            message: 'Код мог устареть, либо backend сейчас недоступен.',
-            showApiAddress: true,
-            onRetry: () => ref.invalidate(qrDetailsProvider(token)),
-          ),
-        ),
+        error:
+            (error, stackTrace) => Padding(
+              padding: const EdgeInsets.all(18),
+              child: LoadFeedback(
+                title: 'QR-код не удалось открыть',
+                message: 'Код мог устареть, либо backend сейчас недоступен.',
+                showApiAddress: true,
+                onRetry: () => ref.invalidate(qrDetailsProvider(token)),
+              ),
+            ),
         data: (details) => _QrDetailsContent(details: details),
       ),
     );
@@ -174,7 +176,9 @@ class _QrDetailsContent extends StatelessWidget {
                       const SizedBox(height: 7),
                       Text(
                         details.carWash.address,
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.76)),
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.76),
+                        ),
                       ),
                     ],
                   ),
@@ -189,7 +193,10 @@ class _QrDetailsContent extends StatelessWidget {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Text('ПОСТ', style: TextStyle(color: Colors.white70, fontSize: 10)),
+                      const Text(
+                        'ПОСТ',
+                        style: TextStyle(color: Colors.white70, fontSize: 10),
+                      ),
                       Text(
                         '${details.station.number}',
                         style: const TextStyle(
@@ -208,15 +215,21 @@ class _QrDetailsContent extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
             decoration: BoxDecoration(
-              color: details.station.isAvailable
-                  ? const Color(0xFFE8F7EF)
-                  : const Color(0xFFFFEFEE),
+              color:
+                  details.station.isAvailable
+                      ? const Color(0xFFE8F7EF)
+                      : const Color(0xFFFFEFEE),
               borderRadius: BorderRadius.circular(13),
             ),
             child: Text(
-              details.station.isAvailable ? 'Пост свободен' : 'Пост сейчас недоступен',
+              details.station.isAvailable
+                  ? 'Пост свободен'
+                  : 'Пост сейчас недоступен',
               style: TextStyle(
-                color: details.station.isAvailable ? AppColors.success : Colors.red,
+                color:
+                    details.station.isAvailable
+                        ? AppColors.success
+                        : Colors.red,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -235,7 +248,10 @@ class _QrDetailsContent extends StatelessWidget {
           else
             for (final program in details.programs) ...[
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 15,
+                  vertical: 15,
+                ),
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(17),
@@ -251,7 +267,10 @@ class _QrDetailsContent extends StatelessWidget {
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
-                    Text(program.priceLabel, style: const TextStyle(fontSize: 12)),
+                    Text(
+                      program.priceLabel,
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ],
                 ),
               ),
@@ -259,9 +278,11 @@ class _QrDetailsContent extends StatelessWidget {
             ],
           const SizedBox(height: 20),
           FilledButton.icon(
-            onPressed: details.station.isAvailable
-                ? () => context.push('/station/${details.station.id}/payment')
-                : null,
+            onPressed:
+                details.station.isAvailable
+                    ? () =>
+                        context.push('/station/${details.station.id}/payment')
+                    : null,
             icon: const Icon(Icons.credit_card_rounded),
             label: const Text('Оплатить картой'),
           ),

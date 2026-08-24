@@ -64,7 +64,8 @@ class PaymentCheckout extends StatefulWidget {
   State<PaymentCheckout> createState() => _PaymentCheckoutState();
 }
 
-class _PaymentCheckoutState extends State<PaymentCheckout> with WidgetsBindingObserver {
+class _PaymentCheckoutState extends State<PaymentCheckout>
+    with WidgetsBindingObserver {
   late final PaymentController _controller;
   int? _selectedAmount;
 
@@ -72,11 +73,13 @@ class _PaymentCheckoutState extends State<PaymentCheckout> with WidgetsBindingOb
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _controller = widget.controller ?? PaymentController(
-      gateway: widget.gateway,
-      launcher: widget.launcher,
-      recoveryStore: widget.recoveryStore,
-    );
+    _controller =
+        widget.controller ??
+        PaymentController(
+          gateway: widget.gateway,
+          launcher: widget.launcher,
+          recoveryStore: widget.recoveryStore,
+        );
     _controller.addListener(_changed);
     final paymentId = widget.paymentId;
     if (paymentId != null) {
@@ -118,16 +121,35 @@ class _PaymentCheckoutState extends State<PaymentCheckout> with WidgetsBindingOb
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        const Icon(Icons.credit_card_rounded, color: AppColors.primary, size: 52),
+        const Icon(
+          Icons.credit_card_rounded,
+          color: AppColors.primary,
+          size: 52,
+        ),
         const SizedBox(height: 14),
-        const Text('Банковская карта', style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800), textAlign: TextAlign.center),
+        const Text(
+          'Банковская карта',
+          style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800),
+          textAlign: TextAlign.center,
+        ),
         const SizedBox(height: 8),
-        const Text('Visa  •  Mastercard  •  BELKART', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w700)),
+        const Text(
+          'Visa  •  Mastercard  •  BELKART',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
         const SizedBox(height: 8),
-        const Text('Данные карты вводятся только на защищённой странице bePaid.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted)),
+        const Text(
+          'Данные карты вводятся только на защищённой странице bePaid.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: AppColors.muted),
+        ),
         const SizedBox(height: 24),
         if (reservation != null) ...[
-          const Text('Сумма', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          const Text(
+            'Сумма',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          ),
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -136,13 +158,19 @@ class _PaymentCheckoutState extends State<PaymentCheckout> with WidgetsBindingOb
                 ChoiceChip(
                   label: Text(moneyLabel(amount, 'BYN')),
                   selected: _selectedAmount == amount,
-                  onSelected: _controller.busy ? null : (_) => setState(() => _selectedAmount = amount),
+                  onSelected:
+                      _controller.busy
+                          ? null
+                          : (_) => setState(() => _selectedAmount = amount),
                 ),
             ],
           ),
           const SizedBox(height: 22),
           FilledButton.icon(
-            onPressed: _controller.busy || _selectedAmount == null ? null : () => _controller.pay(_selectedAmount!),
+            onPressed:
+                _controller.busy || _selectedAmount == null
+                    ? null
+                    : () => _controller.pay(_selectedAmount!),
             icon: const Icon(Icons.open_in_new_rounded),
             label: Text(_controller.busy ? 'Открываем…' : 'Оплатить картой'),
           ),
@@ -150,9 +178,19 @@ class _PaymentCheckoutState extends State<PaymentCheckout> with WidgetsBindingOb
           const Center(child: CircularProgressIndicator()),
         if (_controller.error != null) ...[
           const SizedBox(height: 12),
-          Text(_controller.error!, textAlign: TextAlign.center, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          Text(
+            _controller.error!,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
           const SizedBox(height: 8),
-          OutlinedButton(onPressed: _controller.busy ? null : () => _controller.reserve(widget.stationId!), child: const Text('Повторить')),
+          OutlinedButton(
+            onPressed:
+                _controller.busy
+                    ? null
+                    : () => _controller.reserve(widget.stationId!),
+            child: const Text('Повторить'),
+          ),
         ],
       ],
     );
@@ -164,14 +202,28 @@ class _PaymentCheckoutState extends State<PaymentCheckout> with WidgetsBindingOb
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        Icon(success ? Icons.check_circle_rounded : Icons.hourglass_top_rounded, size: 58, color: success ? AppColors.success : AppColors.primary),
+        Icon(
+          success ? Icons.check_circle_rounded : Icons.hourglass_top_rounded,
+          size: 58,
+          color: success ? AppColors.success : AppColors.primary,
+        ),
         const SizedBox(height: 14),
-        Text(paymentStatusLabel(payment.status), textAlign: TextAlign.center, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)),
+        Text(
+          paymentStatusLabel(payment.status),
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+        ),
         const SizedBox(height: 8),
-        Text(moneyLabel(payment.amountMinor, payment.currency), textAlign: TextAlign.center),
+        Text(
+          moneyLabel(payment.amountMinor, payment.currency),
+          textAlign: TextAlign.center,
+        ),
         if (_controller.pollingTimedOut) ...[
           const SizedBox(height: 16),
-          const Text('Платёж всё ещё обрабатывается. Вы можете обновить статус.', textAlign: TextAlign.center),
+          const Text(
+            'Платёж всё ещё обрабатывается. Вы можете обновить статус.',
+            textAlign: TextAlign.center,
+          ),
         ],
         const SizedBox(height: 22),
         if (!terminal)

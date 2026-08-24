@@ -19,15 +19,16 @@ class CarWashDetailScreen extends ConsumerWidget {
       appBar: AppBar(title: const Text('Мойка')),
       body: wash.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stackTrace) => Padding(
-          padding: const EdgeInsets.all(18),
-          child: LoadFeedback(
-            title: 'Не удалось открыть мойку',
-            message: 'Проверьте соединение с backend и повторите попытку.',
-            showApiAddress: true,
-            onRetry: () => ref.invalidate(carWashByIdProvider(carWashId)),
-          ),
-        ),
+        error:
+            (error, stackTrace) => Padding(
+              padding: const EdgeInsets.all(18),
+              child: LoadFeedback(
+                title: 'Не удалось открыть мойку',
+                message: 'Проверьте соединение с backend и повторите попытку.',
+                showApiAddress: true,
+                onRetry: () => ref.invalidate(carWashByIdProvider(carWashId)),
+              ),
+            ),
         data: (item) => _CarWashDetails(carWash: item),
       ),
     );
@@ -56,7 +57,11 @@ class _CarWashDetails extends StatelessWidget {
               borderRadius: BorderRadius.circular(25),
             ),
             child: const Center(
-              child: Icon(Icons.local_car_wash_rounded, color: Colors.white, size: 79),
+              child: Icon(
+                Icons.local_car_wash_rounded,
+                color: Colors.white,
+                size: 79,
+              ),
             ),
           ),
           const SizedBox(height: 22),
@@ -87,6 +92,48 @@ class _CarWashDetails extends StatelessWidget {
           ),
           const SizedBox(height: 25),
           Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color:
+                  carWash.isAccessible
+                      ? const Color(0xFFE7F8EF)
+                      : const Color(0xFFFFF4E5),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Text(
+              carWash.isAccessible
+                  ? 'Доступно в вашем плане ${carWash.currentPlan}'
+                  : 'Эта мойка требует план ${carWash.requiredPlan}',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (carWash.isAccessible && carWash.stations.isNotEmpty) ...[
+            const Text(
+              'Выберите пост',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            for (final station in carWash.stations)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: CircleAvatar(child: Text('${station.number}')),
+                title: Text(station.name ?? 'Пост ${station.number}'),
+                subtitle: Text(
+                  station.isAvailable ? 'Свободен' : 'Сейчас недоступен',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                enabled:
+                    station.isAvailable &&
+                    station.activeTariffVersionId != null,
+                onTap:
+                    station.isAvailable && station.activeTariffVersionId != null
+                        ? () => context.push('/station/${station.id}/payment')
+                        : null,
+              ),
+            const SizedBox(height: 10),
+          ],
+          Container(
             padding: const EdgeInsets.all(19),
             decoration: BoxDecoration(
               color: Colors.white,
@@ -109,17 +156,30 @@ class _CarWashDetails extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 22),
-          FilledButton.icon(
-            onPressed: () => context.push('/qr'),
-            icon: const Icon(Icons.qr_code_scanner_rounded),
-            label: const Text('Открыть QR поста'),
-          ),
+          if (carWash.isAccessible)
+            FilledButton.icon(
+              onPressed: () => context.push('/qr'),
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              label: const Text('Открыть QR поста'),
+            ),
           const SizedBox(height: 10),
           OutlinedButton.icon(
-            onPressed: () => context.go('/subscription'),
-            icon: const Icon(Icons.workspace_premium_outlined),
-            label: const Text('Посмотреть подписки'),
-            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(51)),
+            onPressed:
+                () =>
+                    carWash.isAccessible
+                        ? context.go('/map')
+                        : context.go('/subscription'),
+            icon: Icon(
+              carWash.isAccessible
+                  ? Icons.map_outlined
+                  : Icons.workspace_premium_outlined,
+            ),
+            label: Text(
+              carWash.isAccessible ? 'Вернуться на карту' : 'Повысить план',
+            ),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(51),
+            ),
           ),
         ],
       ),

@@ -6,7 +6,19 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 class TopUpController extends ChangeNotifier {
-  TopUpController({required this.gateway, required this.launcher, required this.recoveryStore, this.delay = _delay, this.pollDelays = const [Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 3), Duration(seconds: 5), Duration(seconds: 8)]});
+  TopUpController({
+    required this.gateway,
+    required this.launcher,
+    required this.recoveryStore,
+    this.delay = _delay,
+    this.pollDelays = const [
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 3),
+      Duration(seconds: 5),
+      Duration(seconds: 8),
+    ],
+  });
   final TopUpGateway gateway;
   final CheckoutLauncher launcher;
   final TopUpRecoveryStore recoveryStore;
@@ -44,10 +56,16 @@ class TopUpController extends ChangeNotifier {
     _idempotencyKey ??= newIdempotencyKey();
     activeTopUpConflict = false;
     await _run(() async {
-      topUp = await gateway.createTopUp(sessionId: current.id, amountMinor: amountMinor, idempotencyKey: _idempotencyKey!);
+      topUp = await gateway.createTopUp(
+        sessionId: current.id,
+        amountMinor: amountMinor,
+        idempotencyKey: _idempotencyKey!,
+      );
       await recoveryStore.save(PendingTopUp(current.id, topUp!.id));
       final url = topUp!.checkoutUrl;
-      if (url == null || !await launcher.open(url)) throw StateError('Hosted checkout could not be opened');
+      if (url == null || !await launcher.open(url)) {
+        throw StateError('Hosted checkout could not be opened');
+      }
     }, conflictMeansActiveTopUp: true);
   }
 
@@ -66,14 +84,22 @@ class TopUpController extends ChangeNotifier {
     pollingTimedOut = false;
     for (final wait in pollDelays) {
       await recover();
-      if (topUp == null || isTopUpTerminal(topUp!.status) || topUp!.status == 'MANUAL_REVIEW') return;
+      if (topUp == null ||
+          isTopUpTerminal(topUp!.status) ||
+          topUp!.status == 'MANUAL_REVIEW') {
+        return;
+      }
       await delay(wait);
     }
     pollingTimedOut = true;
     notifyListeners();
   }
 
-  Future<void> _run(Future<void> Function() operation, {bool notFoundMeansNoSession = false, bool conflictMeansActiveTopUp = false}) async {
+  Future<void> _run(
+    Future<void> Function() operation, {
+    bool notFoundMeansNoSession = false,
+    bool conflictMeansActiveTopUp = false,
+  }) async {
     busy = true;
     error = null;
     notifyListeners();
@@ -82,7 +108,8 @@ class TopUpController extends ChangeNotifier {
     } on DioException catch (exception) {
       if (notFoundMeansNoSession && exception.response?.statusCode == 404) {
         noActiveSession = true;
-      } else if (conflictMeansActiveTopUp && exception.response?.statusCode == 409) {
+      } else if (conflictMeansActiveTopUp &&
+          exception.response?.statusCode == 409) {
         activeTopUpConflict = true;
       } else {
         error = 'Не удалось связаться с сервером. Повторите попытку.';
@@ -94,5 +121,7 @@ class TopUpController extends ChangeNotifier {
       notifyListeners();
     }
   }
-  static Future<void> _delay(Duration duration) => Future<void>.delayed(duration);
+
+  static Future<void> _delay(Duration duration) =>
+      Future<void>.delayed(duration);
 }

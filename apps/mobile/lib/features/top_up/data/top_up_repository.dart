@@ -9,7 +9,11 @@ abstract interface class TopUpGateway {
   Future<WashSession> getActiveSession();
   Future<WashSession> getSession(String sessionId);
   Future<TopUpOptions> getOptions(String sessionId);
-  Future<SessionTopUp> createTopUp({required String sessionId, required int amountMinor, required String idempotencyKey});
+  Future<SessionTopUp> createTopUp({
+    required String sessionId,
+    required int amountMinor,
+    required String idempotencyKey,
+  });
   Future<SessionTopUp> getTopUp(String sessionId, String topUpId);
 }
 
@@ -18,13 +22,31 @@ class TopUpRepository implements TopUpGateway {
   final Dio _dio;
 
   @override
-  Future<WashSession> getActiveSession() async => WashSession.fromJson((await _dio.get<Map<String, dynamic>>('/api/v1/wash-sessions/active')).data!);
+  Future<WashSession> getActiveSession() async => WashSession.fromJson(
+    (await _dio.get<Map<String, dynamic>>(
+      '/api/v1/wash-sessions/active',
+    )).data!,
+  );
   @override
-  Future<WashSession> getSession(String sessionId) async => WashSession.fromJson((await _dio.get<Map<String, dynamic>>('/api/v1/wash-sessions/$sessionId')).data!);
+  Future<WashSession> getSession(String sessionId) async =>
+      WashSession.fromJson(
+        (await _dio.get<Map<String, dynamic>>(
+          '/api/v1/wash-sessions/$sessionId',
+        )).data!,
+      );
   @override
-  Future<TopUpOptions> getOptions(String sessionId) async => TopUpOptions.fromJson((await _dio.get<Map<String, dynamic>>('/api/v1/wash-sessions/$sessionId/top-up-options')).data!);
+  Future<TopUpOptions> getOptions(String sessionId) async =>
+      TopUpOptions.fromJson(
+        (await _dio.get<Map<String, dynamic>>(
+          '/api/v1/wash-sessions/$sessionId/top-up-options',
+        )).data!,
+      );
   @override
-  Future<SessionTopUp> createTopUp({required String sessionId, required int amountMinor, required String idempotencyKey}) async {
+  Future<SessionTopUp> createTopUp({
+    required String sessionId,
+    required int amountMinor,
+    required String idempotencyKey,
+  }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/api/v1/wash-sessions/$sessionId/top-ups',
       data: {'amount_minor': amountMinor},
@@ -32,11 +54,19 @@ class TopUpRepository implements TopUpGateway {
     );
     return SessionTopUp.fromJson(response.data!);
   }
+
   @override
-  Future<SessionTopUp> getTopUp(String sessionId, String topUpId) async => SessionTopUp.fromJson((await _dio.get<Map<String, dynamic>>('/api/v1/wash-sessions/$sessionId/top-ups/$topUpId')).data!);
+  Future<SessionTopUp> getTopUp(String sessionId, String topUpId) async =>
+      SessionTopUp.fromJson(
+        (await _dio.get<Map<String, dynamic>>(
+          '/api/v1/wash-sessions/$sessionId/top-ups/$topUpId',
+        )).data!,
+      );
 }
 
-final topUpRepositoryProvider = Provider<TopUpGateway>((ref) => TopUpRepository(ref.read(apiClientProvider)));
+final topUpRepositoryProvider = Provider<TopUpGateway>(
+  (ref) => TopUpRepository(ref.read(apiClientProvider)),
+);
 
 class PendingTopUp {
   const PendingTopUp(this.sessionId, this.topUpId);
@@ -60,12 +90,16 @@ class SecureTopUpRecoveryStore implements TopUpRecoveryStore {
     await _storage.write(key: _sessionKey, value: pending.sessionId);
     await _storage.write(key: _topUpKey, value: pending.topUpId);
   }
+
   @override
   Future<PendingTopUp?> read() async {
     final sessionId = await _storage.read(key: _sessionKey);
     final topUpId = await _storage.read(key: _topUpKey);
-    return sessionId == null || topUpId == null ? null : PendingTopUp(sessionId, topUpId);
+    return sessionId == null || topUpId == null
+        ? null
+        : PendingTopUp(sessionId, topUpId);
   }
+
   @override
   Future<void> clear() async {
     await _storage.delete(key: _sessionKey);
@@ -73,4 +107,6 @@ class SecureTopUpRecoveryStore implements TopUpRecoveryStore {
   }
 }
 
-final topUpRecoveryStoreProvider = Provider<TopUpRecoveryStore>((ref) => SecureTopUpRecoveryStore(ref.read(secureStorageProvider)));
+final topUpRecoveryStoreProvider = Provider<TopUpRecoveryStore>(
+  (ref) => SecureTopUpRecoveryStore(ref.read(secureStorageProvider)),
+);

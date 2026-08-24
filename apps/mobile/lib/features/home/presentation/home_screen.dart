@@ -47,7 +47,10 @@ class HomeScreen extends ConsumerWidget {
                   ),
                   child: const Text(
                     'AW',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -61,7 +64,10 @@ class HomeScreen extends ConsumerWidget {
                       ),
                       Text(
                         'AllWashing',
-                        style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ],
                   ),
@@ -92,7 +98,10 @@ class HomeScreen extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.white.withValues(alpha: 0.13),
                       borderRadius: BorderRadius.circular(10),
@@ -176,7 +185,10 @@ class HomeScreen extends ConsumerWidget {
                   children: [
                     Text(
                       'Мойки рядом',
-                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                     SizedBox(height: 3),
                     Text(
@@ -193,21 +205,25 @@ class HomeScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 12),
             nearbyWashes.when(
-              loading: () => const Padding(
-                padding: EdgeInsets.symmetric(vertical: 28),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              error: (error, stackTrace) => LoadFeedback(
-                title: 'Не удалось получить мойки',
-                message: 'Проверьте, что Docker backend запущен и доступен приложению.',
-                showApiAddress: true,
-                onRetry: () => ref.invalidate(nearbyWashesProvider),
-              ),
+              loading:
+                  () => const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 28),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
+              error:
+                  (error, stackTrace) => LoadFeedback(
+                    title: 'Не удалось получить мойки',
+                    message:
+                        'Проверьте, что Docker backend запущен и доступен приложению.',
+                    showApiAddress: true,
+                    onRetry: () => ref.invalidate(nearbyWashesProvider),
+                  ),
               data: (washes) {
                 if (washes.isEmpty) {
                   return const LoadFeedback(
                     title: 'Рядом пока нет моек',
-                    message: 'Добавьте объект в кабинете владельца или запустите demo seed.',
+                    message:
+                        'Добавьте объект в кабинете владельца или запустите demo seed.',
                   );
                 }
                 return Column(

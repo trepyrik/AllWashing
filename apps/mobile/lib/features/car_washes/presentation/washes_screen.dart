@@ -55,7 +55,10 @@ class _WashesScreenState extends ConsumerState<WashesScreen> {
                   children: [
                     Text(
                       'Мойки',
-                      style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800),
+                      style: TextStyle(
+                        fontSize: 30,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                     SizedBox(height: 4),
                     Text(
@@ -82,16 +85,18 @@ class _WashesScreenState extends ConsumerState<WashesScreen> {
             ),
             const SizedBox(height: 18),
             washes.when(
-              loading: () => const Padding(
-                padding: EdgeInsets.symmetric(vertical: 70),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              error: (error, stackTrace) => LoadFeedback(
-                title: 'Мойки не загрузились',
-                message: 'Проверьте адрес backend и соединение с Docker.',
-                showApiAddress: true,
-                onRetry: () => ref.invalidate(nearbyWashesProvider),
-              ),
+              loading:
+                  () => const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 70),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
+              error:
+                  (error, stackTrace) => LoadFeedback(
+                    title: 'Мойки не загрузились',
+                    message: 'Проверьте адрес backend и соединение с Docker.',
+                    showApiAddress: true,
+                    onRetry: () => ref.invalidate(nearbyWashesProvider),
+                  ),
               data: (items) {
                 final filtered = _filter(items);
                 if (filtered.isEmpty) {

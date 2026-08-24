@@ -37,6 +37,23 @@ class AuthRepository {
     await _storage.delete(key: accessTokenKey);
     await _storage.delete(key: refreshTokenKey);
   }
+
+  Future<Map<String, dynamic>> getProfile() async {
+    final response = await _dio.get<Map<String, dynamic>>('/api/v1/users/me');
+    return response.data!;
+  }
+
+  Future<void> logout() async {
+    final refreshToken = await _storage.read(key: refreshTokenKey);
+    try {
+      await _dio.post<void>(
+        '/api/v1/auth/logout',
+        data: refreshToken == null ? null : {'refresh_token': refreshToken},
+      );
+    } finally {
+      await clearSession();
+    }
+  }
 }
 
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
@@ -45,3 +62,7 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
     ref.read(secureStorageProvider),
   );
 });
+
+final authProfileProvider = FutureProvider<Map<String, dynamic>>(
+  (ref) => ref.read(authRepositoryProvider).getProfile(),
+);

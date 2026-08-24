@@ -8,6 +8,12 @@ class CarWash {
     required this.longitude,
     required this.isOpen24Hours,
     required this.minimumPriceMinor,
+    required this.requiredPlan,
+    required this.currentPlan,
+    required this.isAccessible,
+    required this.availableStationsCount,
+    required this.stationsCount,
+    this.stations = const [],
     this.distanceMeters,
   });
 
@@ -22,6 +28,16 @@ class CarWash {
       isOpen24Hours: json['is_open_24_7'] as bool? ?? false,
       minimumPriceMinor: (json['minimum_price_minor'] as num?)?.toInt() ?? 0,
       distanceMeters: (json['distance_meters'] as num?)?.toInt(),
+      requiredPlan: json['required_plan'] as String? ?? 'MAX',
+      currentPlan: json['current_plan'] as String? ?? 'FREE',
+      isAccessible: json['is_accessible'] as bool? ?? false,
+      availableStationsCount:
+          (json['available_stations_count'] as num?)?.toInt() ?? 0,
+      stationsCount: (json['stations_count'] as num?)?.toInt() ?? 0,
+      stations:
+          (json['stations'] as List<dynamic>? ?? const [])
+              .map((item) => WashStation.fromJson(item as Map<String, dynamic>))
+              .toList(),
     );
   }
 
@@ -34,6 +50,12 @@ class CarWash {
   final bool isOpen24Hours;
   final int minimumPriceMinor;
   final int? distanceMeters;
+  final String requiredPlan;
+  final String currentPlan;
+  final bool isAccessible;
+  final int availableStationsCount;
+  final int stationsCount;
+  final List<WashStation> stations;
 
   String get minimumPriceLabel =>
       '${(minimumPriceMinor / 100).toStringAsFixed(2)} BYN';
@@ -52,6 +74,7 @@ class WashStation {
     required this.number,
     required this.status,
     this.name,
+    this.activeTariffVersionId,
   });
 
   factory WashStation.fromJson(Map<String, dynamic> json) {
@@ -60,6 +83,7 @@ class WashStation {
       number: (json['number'] as num).toInt(),
       name: json['name'] as String?,
       status: json['status'] as String,
+      activeTariffVersionId: json['active_tariff_version_id'] as String?,
     );
   }
 
@@ -67,6 +91,7 @@ class WashStation {
   final int number;
   final String? name;
   final String status;
+  final String? activeTariffVersionId;
 
   bool get isAvailable => status == 'AVAILABLE';
 }
@@ -113,9 +138,10 @@ class QrDetails {
       version: (json['qr_version'] as num).toInt(),
       carWash: CarWash.fromJson(json['car_wash'] as Map<String, dynamic>),
       station: WashStation.fromJson(json['station'] as Map<String, dynamic>),
-      programs: rawRates
-          .map((rate) => WashProgram.fromJson(rate as Map<String, dynamic>))
-          .toList(),
+      programs:
+          rawRates
+              .map((rate) => WashProgram.fromJson(rate as Map<String, dynamic>))
+              .toList(),
     );
   }
 

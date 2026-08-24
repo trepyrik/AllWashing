@@ -1,5 +1,6 @@
 import 'package:all_washing_mobile/core/api/api_client.dart';
 import 'package:all_washing_mobile/core/auth/token_store.dart';
+import 'package:all_washing_mobile/core/config/environment.dart';
 import 'package:all_washing_mobile/features/payments/domain/payment_models.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,7 +9,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 abstract interface class PaymentGateway {
   Future<Reservation> reserveStation(String stationId);
-  Future<Payment> createPayment({required String reservationId, required int amountMinor, required String idempotencyKey});
+  Future<Payment> createPayment({
+    required String reservationId,
+    required int amountMinor,
+    required String idempotencyKey,
+  });
   Future<Payment> getPayment(String paymentId);
 }
 
@@ -18,12 +23,18 @@ class PaymentRepository implements PaymentGateway {
 
   @override
   Future<Reservation> reserveStation(String stationId) async {
-    final response = await _dio.post<Map<String, dynamic>>('/api/v1/stations/$stationId/reservations');
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/stations/$stationId/reservations',
+    );
     return Reservation.fromJson(response.data!);
   }
 
   @override
-  Future<Payment> createPayment({required String reservationId, required int amountMinor, required String idempotencyKey}) async {
+  Future<Payment> createPayment({
+    required String reservationId,
+    required int amountMinor,
+    required String idempotencyKey,
+  }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/api/v1/payments',
       data: {
@@ -40,12 +51,16 @@ class PaymentRepository implements PaymentGateway {
 
   @override
   Future<Payment> getPayment(String paymentId) async {
-    final response = await _dio.get<Map<String, dynamic>>('/api/v1/payments/$paymentId');
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/payments/$paymentId',
+    );
     return Payment.fromJson(response.data!);
   }
 }
 
-final paymentRepositoryProvider = Provider<PaymentGateway>((ref) => PaymentRepository(ref.read(apiClientProvider)));
+final paymentRepositoryProvider = Provider<PaymentGateway>(
+  (ref) => PaymentRepository(ref.read(apiClientProvider)),
+);
 
 abstract interface class CheckoutLauncher {
   Future<bool> open(String checkoutUrl);
@@ -54,10 +69,19 @@ abstract interface class CheckoutLauncher {
 class ExternalCheckoutLauncher implements CheckoutLauncher {
   const ExternalCheckoutLauncher();
   @override
-  Future<bool> open(String checkoutUrl) => launchUrl(Uri.parse(checkoutUrl), mode: LaunchMode.externalApplication);
+  Future<bool> open(String checkoutUrl) {
+    final checkoutUri = Uri.parse(checkoutUrl);
+    final resolvedUri =
+        checkoutUri.hasScheme
+            ? checkoutUri
+            : Uri.parse(Environment.apiBaseUrl).resolveUri(checkoutUri);
+    return launchUrl(resolvedUri, mode: LaunchMode.externalApplication);
+  }
 }
 
-final checkoutLauncherProvider = Provider<CheckoutLauncher>((ref) => const ExternalCheckoutLauncher());
+final checkoutLauncherProvider = Provider<CheckoutLauncher>(
+  (ref) => const ExternalCheckoutLauncher(),
+);
 
 abstract interface class PaymentRecoveryStore {
   Future<void> savePendingPayment(String paymentId);
@@ -71,7 +95,8 @@ class SecurePaymentRecoveryStore implements PaymentRecoveryStore {
   final FlutterSecureStorage _storage;
 
   @override
-  Future<void> savePendingPayment(String paymentId) => _storage.write(key: _key, value: paymentId);
+  Future<void> savePendingPayment(String paymentId) =>
+      _storage.write(key: _key, value: paymentId);
   @override
   Future<String?> readPendingPayment() => _storage.read(key: _key);
   @override
