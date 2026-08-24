@@ -159,10 +159,10 @@ class HomeScreen extends ConsumerWidget {
                 const SizedBox(width: 11),
                 Expanded(
                   child: _QuickAction(
-                    icon: Icons.near_me_rounded,
-                    title: 'Мойки рядом',
-                    subtitle: 'Найти объект',
-                    onTap: () => context.go('/washes'),
+                    icon: Icons.local_car_wash_rounded,
+                    title: 'Активная мойка',
+                    subtitle: 'Баланс и пополнение',
+                    onTap: () => context.push('/session/active'),
                   ),
                 ),
               ],
