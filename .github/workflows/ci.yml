@@ -156,6 +156,7 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter create --platforms=android,ios --project-name all_washing_mobile .
       - run: flutter pub get
       - run: flutter analyze
+      - run: flutter test
+      - run: flutter build web --dart-define=API_BASE_URL=http://127.0.0.1:8000
