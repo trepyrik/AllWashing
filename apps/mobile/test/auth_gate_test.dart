@@ -48,7 +48,9 @@ void main() {
     expect(find.byType(TextField), findsOneWidget);
     expect(find.text('Номер телефона'), findsOneWidget);
     expect(find.text('Получить код'), findsOneWidget);
-    await tester.tap(find.byType(TextField));
+    expect(find.text('По телефону'), findsOneWidget);
+    expect(find.text('Логин и пароль'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('login-phone')));
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
@@ -61,7 +63,10 @@ void main() {
     await tester.pumpWidget(testApp(repository));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField), '+375 29 111-11-11');
+    await tester.enterText(
+      find.byKey(const Key('login-phone')),
+      '+375 29 111-11-11',
+    );
     await tester.tap(find.text('Получить код'));
     await tester.pump();
     expect(repository.requestCount, 1);
@@ -76,5 +81,18 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(TextField), findsNWidgets(2));
     expect(find.text('Войти'), findsOneWidget);
+  });
+
+  testWidgets('password tab exposes recovery and registration', (tester) async {
+    await tester.pumpWidget(testApp(FakeAuthRepository()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Логин и пароль'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Логин'), findsOneWidget);
+    expect(find.text('Пароль'), findsOneWidget);
+    expect(find.text('Забыли пароль?'), findsOneWidget);
+    expect(find.text('Нет аккаунта? Зарегистрироваться'), findsOneWidget);
   });
 }

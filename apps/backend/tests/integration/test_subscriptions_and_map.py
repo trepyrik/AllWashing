@@ -57,7 +57,8 @@ pytestmark = pytest.mark.integration
 
 async def make_user(*, role: UserRole = UserRole.CLIENT) -> User:
     async with SessionFactory() as db:
-        user = User(phone=f"+37529{uuid4().int % 10_000_000:07d}", role=role)
+        subscriber = 2_000_000 + uuid4().int % 8_000_000
+        user = User(phone=f"+37529{subscriber:07d}", role=role)
         db.add(user)
         await db.commit()
         await db.refresh(user)
@@ -543,7 +544,11 @@ async def test_platform_admin_can_update_plan_and_wash_assignments() -> None:
 
 @pytest.mark.asyncio
 async def test_otp_refresh_rotation_and_logout_revoke_tokens() -> None:
-    phone = f"+37529{uuid4().int % 10_000_000:07d}"
+    subscriber = 2_000_000 + uuid4().int % 8_000_000
+    phone = f"+37529{subscriber:07d}"
+    async with SessionFactory() as db:
+        db.add(User(phone=phone))
+        await db.commit()
     code = get_settings().auth_dev_code
     assert code is not None
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
