@@ -1,9 +1,10 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import get_settings
 from app.core.database import SessionFactory
@@ -21,13 +22,15 @@ from app.modules.car_washes.models import (
     TariffVersionStatus,
     WashStation,
 )
+from app.modules.equipment.models import EquipmentCommand
 from app.modules.payment_accounts.models import (
     PaymentProviderAccount,
     PaymentProviderAccountMode,
     PaymentProviderAccountStatus,
 )
-from app.modules.payments.models import PaymentStatus, PaymentTransaction
+from app.modules.payments.models import PaymentPurpose, PaymentStatus, PaymentTransaction
 from app.modules.payments.state_machine import PaymentStateMachine
+from app.modules.reservations.models import StationReservation
 from app.modules.reservations.service import create_reservation
 from app.modules.subscriptions.models import (
     SubscriptionOrder,
@@ -59,6 +62,18 @@ async def make_user(*, role: UserRole = UserRole.CLIENT) -> User:
         await db.commit()
         await db.refresh(user)
         return user
+
+
+async def authenticate(client: AsyncClient, user: User) -> dict[str, str]:
+    code = get_settings().auth_dev_code
+    assert code is not None
+    requested = await client.post("/api/v1/auth/request-code", json={"phone": user.phone})
+    assert requested.status_code == 202
+    verified = await client.post(
+        "/api/v1/auth/verify-code", json={"phone": user.phone, "code": code}
+    )
+    assert verified.status_code == 200
+    return {"Authorization": f"Bearer {verified.json()['access_token']}"}
 
 
 async def make_wash(
@@ -192,6 +207,44 @@ async def test_reservation_and_qr_cannot_bypass_plan_access() -> None:
     assert wash.id is not None
 
 
+@pytest.mark.asyncio
+async def test_authenticated_reads_then_reservation_post_uses_clean_service_transaction() -> None:
+    user = await make_user()
+    wash, station, _ = await make_wash(latitude=2.0, longitude=2.0)
+    await assign(wash, SubscriptionPlanCode.FREE)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = await authenticate(client, user)
+        entitlement = await client.get("/api/v1/subscriptions/me", headers=headers)
+        detail = await client.get(f"/api/v1/car-washes/{wash.id}", headers=headers)
+        reservation = await client.post(
+            f"/api/v1/stations/{station.id}/reservations", headers=headers
+        )
+
+    assert entitlement.status_code == 200
+    assert entitlement.json()["code"] == "FREE"
+    assert detail.status_code == 200
+    assert reservation.status_code == 201
+    payload = reservation.json()
+    assert payload["station_id"] == str(station.id)
+    assert payload["tariff_version_id"] == str(station.active_tariff_version_id)
+    assert payload["status"] == "ACTIVE"
+    assert payload["allowed_payment_amounts_minor"] == [500, 1000, 1500, 2000]
+
+    async with SessionFactory() as db:
+        stored = list(
+            (
+                await db.scalars(
+                    select(StationReservation).where(
+                        StationReservation.user_id == user.id,
+                        StationReservation.station_id == station.id,
+                    )
+                )
+            ).all()
+        )
+    assert len(stored) == 1
+
+
 async def configured_paid_plan(user: User) -> tuple[SubscriptionPlan, PaymentProviderAccount]:
     async with SessionFactory() as db:
         company = Company(name=f"Subscription Merchant {uuid4()}", status=CompanyStatus.ACTIVE)
@@ -250,6 +303,81 @@ async def test_subscription_purchase_is_server_priced_and_idempotent() -> None:
     assert first.payment_id == replay.payment_id
     assert first.amount_minor == 2990
     assert first.currency == "BYN"
+
+
+@pytest.mark.asyncio
+async def test_authenticated_catalog_then_purchase_is_atomic_and_idempotent(monkeypatch) -> None:
+    user = await make_user()
+    plan, _ = await configured_paid_plan(user)
+    provider = FakePaymentProvider()
+    create_authorization = AsyncMock(wraps=provider.create_authorization)
+    monkeypatch.setattr(provider, "create_authorization", create_authorization)
+
+    async def resolve_provider(*_args, **_kwargs):
+        return provider
+
+    monkeypatch.setattr(
+        "app.modules.subscriptions.service.get_payment_provider_for_account", resolve_provider
+    )
+    async with SessionFactory() as db:
+        equipment_before = int(
+            await db.scalar(select(func.count()).select_from(EquipmentCommand)) or 0
+        )
+
+    key = f"subscription-api-{uuid4()}"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = await authenticate(client, user)
+        current = await client.get("/api/v1/subscriptions/me", headers=headers)
+        catalog_response = await client.get("/api/v1/subscriptions/plans", headers=headers)
+        purchase_headers = {**headers, "Idempotency-Key": key}
+        first = await client.post(
+            "/api/v1/subscriptions/purchases",
+            headers=purchase_headers,
+            json={"plan_id": str(plan.id)},
+        )
+        replay = await client.post(
+            "/api/v1/subscriptions/purchases",
+            headers=purchase_headers,
+            json={"plan_id": str(plan.id)},
+        )
+
+    assert current.status_code == 200
+    assert current.json()["code"] == "FREE"
+    assert catalog_response.status_code == 200
+    assert first.status_code == 201
+    assert replay.status_code == 201
+    assert replay.json() == first.json()
+    assert first.json()["amount_minor"] == plan.price_minor
+    assert first.json()["currency"] == plan.currency
+    assert create_authorization.await_count == 1
+
+    async with SessionFactory() as db:
+        orders = list(
+            (
+                await db.scalars(
+                    select(SubscriptionOrder).where(
+                        SubscriptionOrder.user_id == user.id,
+                        SubscriptionOrder.idempotency_key == key,
+                    )
+                )
+            ).all()
+        )
+        assert len(orders) == 1
+        payments = list(
+            (
+                await db.scalars(
+                    select(PaymentTransaction).where(
+                        PaymentTransaction.subscription_order_id == orders[0].id
+                    )
+                )
+            ).all()
+        )
+        equipment_after = int(
+            await db.scalar(select(func.count()).select_from(EquipmentCommand)) or 0
+        )
+    assert len(payments) == 1
+    assert payments[0].purpose == PaymentPurpose.SUBSCRIPTION_PURCHASE
+    assert equipment_after == equipment_before
 
 
 @pytest.mark.asyncio
