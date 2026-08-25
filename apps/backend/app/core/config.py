@@ -1,8 +1,28 @@
 from enum import StrEnum
 from functools import lru_cache
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEVELOPMENT_CORS_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+    "http://localhost:9191",
+    "http://127.0.0.1:9191",
+)
+
+
+def _is_local_hostname(hostname: str | None) -> bool:
+    if hostname is None or hostname.lower() == "localhost":
+        return True
+    try:
+        return ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 class AppEnvironment(StrEnum):
@@ -32,7 +52,7 @@ class Settings(BaseSettings):
     secret_key: SecretStr = Field(repr=False, exclude=True)
     database_url: str = "postgresql+asyncpg://allwashing:change-me@localhost:5432/allwashing"
     redis_url: str = "redis://localhost:6379/0"
-    cors_origins: str = "http://localhost:5173,http://localhost:8080"
+    cors_origins: str = ""
     auth_dev_code: str | None = None
     access_token_minutes: int = 15
     refresh_token_days: int = 30
@@ -193,7 +213,21 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        origins = [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        if not origins:
+            if self.env in {AppEnvironment.DEVELOPMENT, AppEnvironment.TEST}:
+                origins = list(DEVELOPMENT_CORS_ORIGINS)
+            else:
+                raise ValueError("CORS origins must be configured outside development and test")
+
+        if "*" in origins:
+            raise ValueError("Wildcard CORS origins are forbidden")
+        if self.env in {AppEnvironment.STAGING, AppEnvironment.PRODUCTION} and any(
+            urlsplit(origin).scheme != "https" or _is_local_hostname(urlsplit(origin).hostname)
+            for origin in origins
+        ):
+            raise ValueError("Staging and production CORS origins must be non-local HTTPS origins")
+        return origins
 
     @property
     def top_up_amounts_minor(self) -> tuple[int, ...]:
