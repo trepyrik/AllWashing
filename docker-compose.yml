@@ -29,6 +29,7 @@ services:
       retries: 20
 
   backend:
+    image: allwashing-backend-local
     build:
       context: ./apps/backend
     environment:
@@ -40,6 +41,7 @@ services:
       BACKEND_REDIS_URL: ${BACKEND_REDIS_URL:-redis://redis:6379/0}
       BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080,http://localhost:9191,http://127.0.0.1:9191}
       BACKEND_AUTH_DEV_CODE: ${BACKEND_AUTH_DEV_CODE:-000000}
+      BACKEND_DEV_AUTH_DIAGNOSTICS: ${BACKEND_DEV_AUTH_DIAGNOSTICS:-false}
       BACKEND_SMS_PROVIDER: ${BACKEND_SMS_PROVIDER:-fake}
       BACKEND_SMS_PRIMARY_PROVIDER: ${BACKEND_SMS_PRIMARY_PROVIDER:-smsby}
       BACKEND_SMS_SECONDARY_PROVIDER: ${BACKEND_SMS_SECONDARY_PROVIDER:-}
@@ -126,6 +128,46 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+
+  mobile-web:
+    build:
+      context: ./apps/mobile
+      args:
+        SOURCE_FINGERPRINT: ${MOBILE_SOURCE_FINGERPRINT:-}
+    ports:
+      - "${MOBILE_WEB_PORT:-9191}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  flutter-toolchain:
+    profiles: ["local"]
+    image: allwashing-flutter-toolchain-local
+    build:
+      context: ./apps/mobile
+      dockerfile: Dockerfile.toolchain
+    working_dir: /workspace
+    volumes:
+      - ./apps/mobile:/workspace
+      - ${LOCAL_PUB_CACHE:-C:/Users/User/AppData/Local/Pub/Cache}:/var/cache/pub
+
+  dev-worker:
+    profiles: ["local"]
+    image: allwashing-backend-local
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      BACKEND_SECRET_KEY: ${BACKEND_SECRET_KEY:-replace-with-at-least-32-random-characters}
+      BACKEND_DATABASE_URL: ${BACKEND_DATABASE_URL:-postgresql+asyncpg://allwashing:change-me@postgres:5432/allwashing}
+      BACKEND_PAYMENT_PROVIDER: ${BACKEND_PAYMENT_PROVIDER:-fake}
+      BACKEND_PAYMENT_PROVIDER_MODE: ${BACKEND_PAYMENT_PROVIDER_MODE:-sandbox}
+      BACKEND_ALLOW_FAKE_PAYMENT_PROVIDER: ${BACKEND_ALLOW_FAKE_PAYMENT_PROVIDER:-true}
+      BACKEND_FAKE_PAYMENT_WEBHOOK_SECRET: ${BACKEND_FAKE_PAYMENT_WEBHOOK_SECRET:-development-only-fake-webhook-secret}
+      BACKEND_PAYMENT_RECONCILIATION_ENABLED: ${BACKEND_PAYMENT_RECONCILIATION_ENABLED:-true}
+      BACKEND_EQUIPMENT_PROVIDER: ${BACKEND_EQUIPMENT_PROVIDER:-fake}
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["python", "-m", "scripts.run_local_fake_workers"]
 
   wash-gateway:
     profiles: ["gateway"]
