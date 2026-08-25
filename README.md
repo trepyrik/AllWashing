@@ -1,5 +1,12 @@
 # AllWashing / WashGo
 
+## One-command local acceptance
+
+On Windows, run `.\run-local.cmd` from the repository root. Use `.\run-local.cmd --quick` for a
+later restart, `.\logs-local.cmd` for service logs, and `.\stop-local.cmd` to stop services without
+removing data. See [local testing](docs/local-testing.md) and
+[manual registration](docs/manual-registration.md).
+
 ## Sprint 3 fake payment flow
 
 Sprint 3 adds PostgreSQL-backed station reservations, an explicit payment state machine,
