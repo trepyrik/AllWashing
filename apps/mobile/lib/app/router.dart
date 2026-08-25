@@ -2,6 +2,7 @@ import 'package:all_washing_mobile/features/car_washes/presentation/car_wash_det
 import 'package:all_washing_mobile/features/car_washes/presentation/washes_screen.dart';
 import 'package:all_washing_mobile/features/map/presentation/map_screen.dart';
 import 'package:all_washing_mobile/features/payments/presentation/payment_screen.dart';
+import 'package:all_washing_mobile/features/profile/presentation/account_management_screens.dart';
 import 'package:all_washing_mobile/features/profile/presentation/profile_screen.dart';
 import 'package:all_washing_mobile/features/qr/presentation/qr_screen.dart';
 import 'package:all_washing_mobile/features/shell/presentation/app_shell.dart';
@@ -54,6 +55,26 @@ final appRouter = GoRouter(
       builder:
           (context, state) =>
               PaymentStatusScreen(paymentId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/profile/edit',
+      builder: (context, state) => const EditProfileScreen(),
+    ),
+    GoRoute(
+      path: '/profile/change-phone',
+      builder: (context, state) => const ContactChangeScreen(email: false),
+    ),
+    GoRoute(
+      path: '/profile/change-email',
+      builder: (context, state) => const ContactChangeScreen(email: true),
+    ),
+    GoRoute(
+      path: '/profile/change-password',
+      builder: (context, state) => const ChangePasswordScreen(),
+    ),
+    GoRoute(
+      path: '/profile/payment-methods',
+      builder: (context, state) => const PaymentMethodsScreen(),
     ),
     GoRoute(
       path: '/q/:token',
