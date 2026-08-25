@@ -1,0 +1,16 @@
+FROM plugfox/flutter:3.47.1-web@sha256:5d975e0e47c1ddbc2f8e8c98054cdc5ba532a74cde347079841a7ca4ad0845e1
+
+ARG FLUTTER_REVISION=6655482ec06e547f90abf8ae7590466f4415978d
+
+ENV CI=true \
+    PUB_CACHE=/var/cache/pub
+
+# This digest-pinned image is built from the named official Flutter Git tag.
+# Refuse the toolchain if the embedded repository is not the required revision.
+RUN test "$(git -C /opt/flutter rev-parse HEAD)" = "$FLUTTER_REVISION" \
+    && flutter --version \
+    && flutter --version | grep --fixed-strings "Flutter 3.47.1"
+
+WORKDIR /workspace
+ENTRYPOINT ["flutter"]
+CMD ["--version"]
