@@ -17,6 +17,7 @@ from app.modules.payment_accounts.models import (
     PaymentProviderAccountStatus,
 )
 from app.modules.payment_methods.models import SavedPaymentMethod, SavedPaymentMethodStatus
+from app.modules.users.models import User
 
 pytestmark = pytest.mark.integration
 
@@ -262,6 +263,33 @@ async def test_password_reset_replay_and_password_change_revoke_old_sessions() -
         assert completed.status_code == 204
         assert replay.status_code == old_session.status_code == old_login.status_code == 401
         assert new_login.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_password_reset_uses_verified_phone_when_email_is_unverified() -> None:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        _, identity = await register(client)
+        async with SessionFactory() as db:
+            user = await db.scalar(select(User).where(User.phone == identity["phone"]))
+            assert user is not None
+            user.email_verified_at = None
+            await db.commit()
+
+        requested = await client.post(
+            "/api/v1/auth/password/reset/request",
+            json={"identifier": identity["phone"]},
+        )
+        verified = await client.post(
+            "/api/v1/auth/password/reset/verify",
+            json={
+                "request_id": requested.json()["request_id"],
+                "code": get_settings().auth_dev_code,
+            },
+        )
+
+    assert requested.status_code == 202
+    assert verified.status_code == 200
+    assert verified.json()["reset_token"]
 
 
 @pytest.mark.asyncio
