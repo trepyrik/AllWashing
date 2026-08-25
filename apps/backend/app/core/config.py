@@ -55,6 +55,17 @@ class Settings(BaseSettings):
     cors_origins: str = ""
     auth_dev_code: str | None = None
     sms_provider: str = "fake"
+    sms_primary_provider: str = "smsby"
+    sms_secondary_provider: str | None = None
+    sms_tertiary_provider: str | None = None
+    sms_disabled_providers: str = ""
+    sms_message_template: str = "Код AllWashing: {code}. Никому не сообщайте его."
+    sms_http_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
+    sms_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=15)
+    smsby_api_url: AnyHttpUrl = AnyHttpUrl("https://app.sms.by/api/v1/sendQuickSMS")
+    smsby_status_api_url: AnyHttpUrl = AnyHttpUrl("https://app.sms.by/api/v1/checkSMS")
+    smsby_api_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    smsby_alphaname_id: str | None = None
     email_provider: str = "fake"
     email_dev_code: str | None = None
     smtp_host: str | None = None
@@ -151,6 +162,34 @@ class Settings(BaseSettings):
         if not normalized:
             raise ValueError("Payment provider must be configured")
         return normalized
+
+    @field_validator("sms_provider", "sms_primary_provider")
+    @classmethod
+    def normalize_required_sms_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("SMS provider must be configured")
+        return normalized
+
+    @field_validator("sms_secondary_provider", "sms_tertiary_provider")
+    @classmethod
+    def normalize_optional_sms_provider(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip().lower() or None
+
+    @field_validator("sms_message_template")
+    @classmethod
+    def validate_sms_message_template(cls, value: str) -> str:
+        if value.count("{code}") != 1:
+            raise ValueError("SMS message template must contain {code} exactly once")
+        return value
+
+    @property
+    def disabled_sms_provider_names(self) -> frozenset[str]:
+        return frozenset(
+            item.strip().lower() for item in self.sms_disabled_providers.split(",") if item.strip()
+        )
 
     @model_validator(mode="after")
     def validate_payment_security_configuration(self) -> "Settings":

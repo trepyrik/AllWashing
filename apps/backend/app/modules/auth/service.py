@@ -24,7 +24,7 @@ from app.core.security import (
     verify_password,
 )
 from app.integrations.email.factory import get_email_provider
-from app.integrations.sms.factory import get_sms_provider
+from app.integrations.sms.factory import get_sms_delivery_service
 from app.modules.auth.schemas import TokenPair
 from app.modules.users.models import User
 from app.modules.users.repository import (
@@ -54,7 +54,11 @@ def normalize_phone(raw_phone: str) -> str:
         parsed = phonenumbers.parse(raw_phone, "BY")
     except phonenumbers.NumberParseException as exc:
         raise HTTPException(status_code=422, detail="Invalid phone number") from exc
-    if not phonenumbers.is_valid_number(parsed):
+    if (
+        not phonenumbers.is_valid_number(parsed)
+        or phonenumbers.region_code_for_number(parsed) != "BY"
+        or phonenumbers.number_type(parsed) != phonenumbers.PhoneNumberType.MOBILE
+    ):
         raise HTTPException(status_code=422, detail="Invalid phone number")
     return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
 
@@ -110,6 +114,24 @@ def _configured_code(kind: str) -> str:
     if not settings.is_production and configured:
         return configured
     return f"{secrets.randbelow(1_000_000):06d}"
+
+
+async def _deliver_sms_code(
+    *, phone: str, code: str, request_id: str, suppress_failure: bool = False
+) -> None:
+    settings = get_settings()
+    try:
+        result = await get_sms_delivery_service(settings).send_otp(
+            phone=phone,
+            message=settings.sms_message_template.format(code=code),
+            request_id=request_id,
+        )
+    except RuntimeError:
+        if suppress_failure:
+            return
+        raise HTTPException(status_code=503, detail="Unable to send verification code") from None
+    if not result.accepted and not suppress_failure:
+        raise HTTPException(status_code=503, detail="Unable to send verification code")
 
 
 async def _enforce_request_limits(redis: Redis, *, purpose: str, target: str) -> None:
@@ -208,7 +230,7 @@ async def request_code(redis: Redis, raw_phone: str) -> None:
     code = _configured_code("sms")
     challenge_id = await _create_challenge(redis, purpose=purpose, target=phone, code=code)
     await redis.setex(_target_key("pointer", purpose, phone), OTP_TTL_SECONDS, challenge_id)
-    await get_sms_provider().send_verification_code(phone=phone, code=code)
+    await _deliver_sms_code(phone=phone, code=code, request_id=challenge_id)
 
 
 async def verify_code(db: AsyncSession, redis: Redis, raw_phone: str, code: str) -> TokenPair:
@@ -236,7 +258,7 @@ async def request_registration_phone(redis: Redis, raw_phone: str) -> None:
     code = _configured_code("sms")
     challenge_id = await _create_challenge(redis, purpose=purpose, target=phone, code=code)
     await redis.setex(_target_key("pointer", purpose, phone), OTP_TTL_SECONDS, challenge_id)
-    await get_sms_provider().send_verification_code(phone=phone, code=code)
+    await _deliver_sms_code(phone=phone, code=code, request_id=challenge_id)
 
 
 async def verify_registration_phone(redis: Redis, raw_phone: str, code: str) -> str:
@@ -418,7 +440,12 @@ async def request_password_reset(db: AsyncSession, redis: Redis, *, identifier: 
     if user and user.email and user.email_verified_at:
         await get_email_provider().send_password_reset_email(email=user.email, code=code)
     elif user and user.phone_verified_at:
-        await get_sms_provider().send_verification_code(phone=user.phone, code=code)
+        await _deliver_sms_code(
+            phone=user.phone,
+            code=code,
+            request_id=request_id,
+            suppress_failure=True,
+        )
     return request_id
 
 
@@ -521,7 +548,7 @@ async def request_phone_change(redis: Redis, *, user: User, raw_phone: str) -> s
         code=code,
         context={"user_id": str(user.id)},
     )
-    await get_sms_provider().send_verification_code(phone=phone, code=code)
+    await _deliver_sms_code(phone=phone, code=code, request_id=challenge_id)
     return challenge_id
 
 
