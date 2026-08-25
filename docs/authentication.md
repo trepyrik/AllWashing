@@ -9,7 +9,9 @@ and client 401-recovery path.
 `POST /api/v1/auth/request-code` and `POST /api/v1/auth/verify-code` now authenticate an existing
 active user; they no longer create an account. OTP challenges have a five-minute TTL, single-use
 consumption, five-attempt limit, resend cooldown, and per-target hourly request limit. Redis keys use
-digests rather than phone or email values. Delivery goes through `SmsProvider`.
+digests rather than phone or email values. Delivery goes through the provider-neutral `SmsRouter`;
+auth code does not select A1, MTS, or life:) and does not infer carrier from a prefix. See
+[`sms-delivery.md`](sms-delivery.md) for production configuration and operational safeguards.
 
 ## Password login and recovery
 
@@ -26,8 +28,9 @@ supported by the Flutter fields.
 
 ## Configuration
 
-- `BACKEND_SMS_PROVIDER=fake` provides deterministic development behavior with
-  `BACKEND_AUTH_DEV_CODE`; the code is never logged.
-- No real SMS adapter or credentials are committed. Production use of the fake provider is refused
-  when delivery is attempted.
+- `BACKEND_SMS_PROVIDER=fake` provides deterministic, network-free development behavior with
+  `BACKEND_AUTH_DEV_CODE`; neither the code nor the full phone is logged.
+- `BACKEND_SMS_PROVIDER=router` follows the primary/secondary/tertiary provider configuration.
+  `smsby` is the documented production adapter currently implemented. No credentials are committed.
+- Production use of the fake provider is refused when delivery is attempted.
 - Fake development verification must not be enabled in production.
