@@ -28,6 +28,8 @@ async def get_optional_current_user(
         user = await get_user_by_id(auth_db, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User is unavailable")
+    if int(payload.get("sv", 0)) != user.session_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session was revoked")
     return user
 
 
@@ -47,4 +49,6 @@ async def get_current_user(
         user = await get_user_by_id(auth_db, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User is unavailable")
+    if int(payload.get("sv", 0)) != user.session_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session was revoked")
     return user

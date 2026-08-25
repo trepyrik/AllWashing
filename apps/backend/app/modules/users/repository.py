@@ -1,7 +1,7 @@
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.users.models import User
@@ -13,6 +13,35 @@ async def get_user_by_id(db: AsyncSession, user_id: UUID) -> User | None:
 
 async def get_user_by_phone(db: AsyncSession, phone: str) -> User | None:
     return cast(User | None, await db.scalar(select(User).where(User.phone == phone)))
+
+
+async def get_user_by_username(db: AsyncSession, username_normalized: str) -> User | None:
+    return cast(
+        User | None,
+        await db.scalar(select(User).where(User.username_normalized == username_normalized)),
+    )
+
+
+async def get_user_by_email(db: AsyncSession, email_normalized: str) -> User | None:
+    return cast(
+        User | None,
+        await db.scalar(select(User).where(User.email_normalized == email_normalized)),
+    )
+
+
+async def get_user_by_identifier(db: AsyncSession, normalized: str) -> User | None:
+    return cast(
+        User | None,
+        await db.scalar(
+            select(User).where(
+                or_(
+                    User.username_normalized == normalized,
+                    User.email_normalized == normalized,
+                    User.phone == normalized,
+                )
+            )
+        ),
+    )
 
 
 async def get_or_create_user(db: AsyncSession, phone: str) -> User:

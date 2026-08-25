@@ -54,6 +54,19 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = ""
     auth_dev_code: str | None = None
+    sms_provider: str = "fake"
+    email_provider: str = "fake"
+    email_dev_code: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    smtp_from_email: str | None = None
+    smtp_from_name: str = "AllWashing"
+    smtp_use_tls: bool = True
+    account_public_base_url: AnyHttpUrl | None = None
+    saved_cards_enabled: bool = False
+    bepaid_card_on_file_enabled: bool = False
     access_token_minutes: int = 15
     refresh_token_days: int = 30
     station_reservation_ttl_seconds: int = Field(default=120, ge=10, le=3600)

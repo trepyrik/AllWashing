@@ -14,6 +14,7 @@ from app.modules.car_washes.models import (
 )
 from app.modules.equipment.models import EquipmentCommand
 from app.modules.payment_accounts.models import PaymentProviderAccount
+from app.modules.payment_methods.models import SavedPaymentMethod
 from app.modules.payments.models import (
     PaymentEvent,
     PaymentProviderOperation,
@@ -39,6 +40,7 @@ __all__ = [
     "PaymentEvent",
     "PaymentProviderOperation",
     "PaymentProviderAccount",
+    "SavedPaymentMethod",
     "PaymentTransaction",
     "Refund",
     "StationQrCode",
