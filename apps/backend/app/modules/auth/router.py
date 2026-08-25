@@ -58,8 +58,8 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
     "/request-code", response_model=RequestCodeResponse, status_code=status.HTTP_202_ACCEPTED
 )
 async def request_otp(payload: RequestCodeRequest, redis: RedisDependency) -> RequestCodeResponse:
-    await request_code(redis, payload.phone)
-    return RequestCodeResponse()
+    challenge_id = await request_code(redis, payload.phone)
+    return RequestCodeResponse(challenge_id=challenge_id)
 
 
 @router.post("/verify-code", response_model=TokenPair)
@@ -75,8 +75,8 @@ async def verify_otp(payload: VerifyCodeRequest, db: Db, redis: RedisDependency)
 async def registration_phone_request(
     payload: RequestCodeRequest, redis: RedisDependency
 ) -> RequestCodeResponse:
-    await request_registration_phone(redis, payload.phone)
-    return RequestCodeResponse()
+    challenge_id = await request_registration_phone(redis, payload.phone)
+    return RequestCodeResponse(challenge_id=challenge_id)
 
 
 @router.post("/registration/phone/verify", response_model=RegistrationPhoneVerifiedResponse)

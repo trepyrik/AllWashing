@@ -66,6 +66,7 @@ def load_test_database_configuration() -> TestDatabaseConfiguration:
 
 def configure_test_environment(configuration: TestDatabaseConfiguration) -> None:
     os.environ["APP_ENV"] = "test"
+    os.environ["BACKEND_DEV_AUTH_DIAGNOSTICS"] = "false"
     os.environ["BACKEND_DATABASE_URL"] = configuration.test_url.render_as_string(
         hide_password=False
     )

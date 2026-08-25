@@ -9,6 +9,7 @@ class RequestCodeRequest(BaseModel):
 
 class RequestCodeResponse(BaseModel):
     status: str = "accepted"
+    challenge_id: str
     expires_in_seconds: int = 300
 
 
@@ -91,3 +92,8 @@ class PasswordResetCompleteRequest(BaseModel):
 class PasswordChangeRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=PASSWORD_MAX_LENGTH)
     new_password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+
+
+class DevelopmentAuthChallengeResponse(BaseModel):
+    code: str = Field(pattern=r"^\d{6}$")
+    expires_in_seconds: int = Field(gt=0, le=300)

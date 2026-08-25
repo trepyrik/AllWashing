@@ -25,7 +25,9 @@ class _AuthGateState extends ConsumerState<AuthGate> {
 
   void _signedIn() {
     ref.read(authSessionProvider.notifier).changed();
-    setState(() => _session = Future.value(true));
+    setState(() {
+      _session = Future.value(true);
+    });
   }
 
   @override
@@ -114,6 +116,7 @@ class _PhoneLoginState extends ConsumerState<_PhoneLogin> {
   int _resendSeconds = 0;
   bool _requested = false;
   bool _busy = false;
+  String? _developmentCode;
   String? _error;
 
   @override
@@ -145,9 +148,14 @@ class _PhoneLoginState extends ConsumerState<_PhoneLogin> {
       _error = null;
     });
     try {
-      await ref.read(authRepositoryProvider).requestCode(_phone.text.trim());
+      final developmentCode = await ref
+          .read(authRepositoryProvider)
+          .requestCode(_phone.text.trim());
       if (mounted) {
-        setState(() => _requested = true);
+        setState(() {
+          _requested = true;
+          _developmentCode = developmentCode;
+        });
         _startTimer();
       }
     } catch (_) {
@@ -190,6 +198,11 @@ class _PhoneLoginState extends ConsumerState<_PhoneLogin> {
         if (_requested) ...[
           const SizedBox(height: 14),
           Text('Код отправлен на ${_maskPhone(_phone.text)}'),
+          if (_developmentCode != null)
+            Text(
+              'DEV code: $_developmentCode',
+              key: const Key('login-development-code'),
+            ),
           const SizedBox(height: 10),
           TextField(
             key: const Key('login-phone-code'),
@@ -220,6 +233,7 @@ class _PhoneLoginState extends ConsumerState<_PhoneLogin> {
                 ? null
                 : () => setState(() {
                     _requested = false;
+                    _developmentCode = null;
                     _code.clear();
                   }),
             child: const Text('Изменить номер'),
@@ -327,6 +341,7 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
   bool _busy = false;
   String? _registrationToken;
   String? _emailChallengeId;
+  String? _developmentCode;
   String? _error;
 
   @override
@@ -359,8 +374,13 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
     try {
       final auth = ref.read(authRepositoryProvider);
       if (_step == 0) {
-        await auth.requestRegistrationPhoneCode(_phone.text.trim());
-        setState(() => _step = 1);
+        final developmentCode = await auth.requestRegistrationPhoneCode(
+          _phone.text.trim(),
+        );
+        setState(() {
+          _step = 1;
+          _developmentCode = developmentCode;
+        });
       } else if (_step == 1) {
         _registrationToken = await auth.verifyRegistrationPhone(
           _phone.text.trim(),
@@ -370,6 +390,7 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
           _registrationToken!,
           _email.text.trim(),
         );
+        _developmentCode = await auth.developmentCode(_emailChallengeId!);
         _code.clear();
         setState(() => _step = 2);
       } else {
@@ -458,6 +479,11 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
                     ? 'Введите код, отправленный на ${_maskPhone(_phone.text)}'
                     : 'Введите код из письма для ${_maskEmail(_email.text)}',
               ),
+              if (_developmentCode != null)
+                Text(
+                  'DEV code: $_developmentCode',
+                  key: const Key('registration-development-code'),
+                ),
               const SizedBox(height: 12),
               TextField(
                 controller: _code,
@@ -496,6 +522,7 @@ class _PasswordResetScreenState extends ConsumerState<_PasswordResetScreen> {
   bool _obscure = true;
   String? _requestId;
   String? _resetToken;
+  String? _developmentCode;
   String? _error;
 
   @override
@@ -515,6 +542,7 @@ class _PasswordResetScreenState extends ConsumerState<_PasswordResetScreen> {
       final auth = ref.read(authRepositoryProvider);
       if (_step == 0) {
         _requestId = await auth.requestPasswordReset(_identifier.text.trim());
+        _developmentCode = await auth.developmentCode(_requestId!);
         setState(() => _step = 1);
       } else if (_step == 1) {
         _resetToken = await auth.verifyPasswordReset(_requestId!, _code.text.trim());
@@ -548,12 +576,22 @@ class _PasswordResetScreenState extends ConsumerState<_PasswordResetScreen> {
               decoration: const InputDecoration(labelText: 'Логин, email или телефон'),
             )
           else if (_step == 1)
-            TextField(
-              controller: _code,
-              keyboardType: TextInputType.number,
-              autofillHints: const [AutofillHints.oneTimeCode],
-              maxLength: 6,
-              decoration: const InputDecoration(labelText: 'Код подтверждения'),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_developmentCode != null)
+                  Text(
+                    'DEV code: $_developmentCode',
+                    key: const Key('password-reset-development-code'),
+                  ),
+                TextField(
+                  controller: _code,
+                  keyboardType: TextInputType.number,
+                  autofillHints: const [AutofillHints.oneTimeCode],
+                  maxLength: 6,
+                  decoration: const InputDecoration(labelText: 'Код подтверждения'),
+                ),
+              ],
             )
           else
             _PasswordField(

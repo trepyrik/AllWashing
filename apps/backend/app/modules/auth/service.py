@@ -4,7 +4,7 @@ import json
 import re
 import secrets
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import phonenumbers
@@ -14,7 +14,7 @@ from redis.asyncio import Redis
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import AppEnvironment, Settings, get_settings
 from app.core.secrets import application_secret
 from app.core.security import (
     TokenType,
@@ -47,6 +47,7 @@ RESERVED_USERNAMES = frozenset(
     {"admin", "administrator", "allwashing", "api", "help", "owner", "root", "support"}
 )
 _DUMMY_PASSWORD_HASH = hash_password("not-a-real-account-password")
+DeliveryChannel = Literal["sms", "email"]
 
 
 def normalize_phone(raw_phone: str) -> str:
@@ -111,7 +112,7 @@ def _code_digest(*, purpose: str, target: str, code: str) -> str:
 def _configured_code(kind: str) -> str:
     settings = get_settings()
     configured = settings.email_dev_code if kind == "email" else settings.auth_dev_code
-    if not settings.is_production and configured:
+    if settings.env in {AppEnvironment.DEVELOPMENT, AppEnvironment.TEST} and configured:
         return configured
     return f"{secrets.randbelow(1_000_000):06d}"
 
@@ -153,12 +154,14 @@ async def _store_challenge(
     purpose: str,
     target: str,
     code: str,
+    delivery_channel: DeliveryChannel,
     context: dict[str, Any] | None = None,
 ) -> None:
     record = {
         "purpose": purpose,
         "target": target,
         "digest": _code_digest(purpose=purpose, target=target, code=code),
+        "delivery_channel": delivery_channel,
         "context": context or {},
     }
     await redis.setex(_opaque_key("challenge", challenge_id), OTP_TTL_SECONDS, json.dumps(record))
@@ -170,6 +173,7 @@ async def _create_challenge(
     purpose: str,
     target: str,
     code: str,
+    delivery_channel: DeliveryChannel,
     context: dict[str, Any] | None = None,
 ) -> str:
     challenge_id = secrets.token_urlsafe(32)
@@ -179,6 +183,7 @@ async def _create_challenge(
         purpose=purpose,
         target=target,
         code=code,
+        delivery_channel=delivery_channel,
         context=context,
     )
     return challenge_id
@@ -223,14 +228,75 @@ async def _consume_challenge(
     return {"target": target, "context": context}
 
 
-async def request_code(redis: Redis, raw_phone: str) -> None:
+def _challenge_unavailable() -> HTTPException:
+    return HTTPException(status_code=404, detail="Development challenge is unavailable")
+
+
+async def get_development_challenge(
+    redis: Redis,
+    *,
+    challenge_id: str,
+    settings: Settings | None = None,
+) -> tuple[str, int]:
+    """Return only a configured fake-provider code for an active development challenge."""
+    config = settings or get_settings()
+    if config.env != AppEnvironment.DEVELOPMENT or not config.dev_auth_diagnostics:
+        raise _challenge_unavailable()
+
+    key = _opaque_key("challenge", challenge_id)
+    raw = await redis.get(key)
+    if raw is None:
+        raise _challenge_unavailable()
+    ttl = await redis.ttl(key)
+    if ttl <= 0:
+        raise _challenge_unavailable()
+
+    try:
+        record = json.loads(raw)
+        purpose = str(record["purpose"])
+        target = str(record["target"])
+        digest = str(record["digest"])
+        delivery_channel = str(record["delivery_channel"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise _challenge_unavailable() from exc
+
+    if delivery_channel == "sms":
+        configured_code = config.auth_dev_code
+        provider_is_fake = config.sms_provider == "fake"
+    elif delivery_channel == "email":
+        configured_code = config.email_dev_code
+        provider_is_fake = config.email_provider == "fake"
+    else:
+        raise _challenge_unavailable()
+
+    # Reset requests remain account-enumeration resistant when delivery preferences differ.
+    if purpose == "password_reset":
+        provider_is_fake = config.sms_provider == "fake" and config.email_provider == "fake"
+    if not provider_is_fake or configured_code is None:
+        raise _challenge_unavailable()
+    if not secrets.compare_digest(
+        digest,
+        _code_digest(purpose=purpose, target=target, code=configured_code),
+    ):
+        raise _challenge_unavailable()
+    return configured_code, min(ttl, OTP_TTL_SECONDS)
+
+
+async def request_code(redis: Redis, raw_phone: str) -> str:
     phone = normalize_phone(raw_phone)
     purpose = "login_phone"
     await _enforce_request_limits(redis, purpose=purpose, target=phone)
     code = _configured_code("sms")
-    challenge_id = await _create_challenge(redis, purpose=purpose, target=phone, code=code)
+    challenge_id = await _create_challenge(
+        redis,
+        purpose=purpose,
+        target=phone,
+        code=code,
+        delivery_channel="sms",
+    )
     await redis.setex(_target_key("pointer", purpose, phone), OTP_TTL_SECONDS, challenge_id)
     await _deliver_sms_code(phone=phone, code=code, request_id=challenge_id)
+    return challenge_id
 
 
 async def verify_code(db: AsyncSession, redis: Redis, raw_phone: str, code: str) -> TokenPair:
@@ -251,14 +317,21 @@ async def verify_code(db: AsyncSession, redis: Redis, raw_phone: str, code: str)
     return issue_tokens(user)
 
 
-async def request_registration_phone(redis: Redis, raw_phone: str) -> None:
+async def request_registration_phone(redis: Redis, raw_phone: str) -> str:
     phone = normalize_phone(raw_phone)
     purpose = "registration_phone"
     await _enforce_request_limits(redis, purpose=purpose, target=phone)
     code = _configured_code("sms")
-    challenge_id = await _create_challenge(redis, purpose=purpose, target=phone, code=code)
+    challenge_id = await _create_challenge(
+        redis,
+        purpose=purpose,
+        target=phone,
+        code=code,
+        delivery_channel="sms",
+    )
     await redis.setex(_target_key("pointer", purpose, phone), OTP_TTL_SECONDS, challenge_id)
     await _deliver_sms_code(phone=phone, code=code, request_id=challenge_id)
+    return challenge_id
 
 
 async def verify_registration_phone(redis: Redis, raw_phone: str, code: str) -> str:
@@ -295,6 +368,7 @@ async def request_registration_email(
         purpose=purpose,
         target=normalized,
         code=code,
+        delivery_channel="email",
         context={"session_key": session_key, "email": email},
     )
     await get_email_provider().send_verification_email(email=email, code=code)
@@ -427,7 +501,8 @@ async def request_password_reset(db: AsyncSession, redis: Redis, *, identifier: 
             normalized = value.lower()
         user = await get_user_by_username(db, normalized)
     request_id = secrets.token_urlsafe(32)
-    code = _configured_code("email" if user and user.email_verified_at else "sms")
+    delivery_channel: DeliveryChannel = "email" if user and user.email_verified_at else "sms"
+    code = _configured_code(delivery_channel)
     target = str(user.id) if user else secrets.token_hex(16)
     await _store_challenge(
         redis,
@@ -435,6 +510,7 @@ async def request_password_reset(db: AsyncSession, redis: Redis, *, identifier: 
         purpose="password_reset",
         target=target,
         code=code,
+        delivery_channel=delivery_channel,
         context={"user_id": str(user.id) if user else None},
     )
     if user and user.email and user.email_verified_at:
@@ -503,6 +579,7 @@ async def request_email_change(redis: Redis, *, user: User, raw_email: str) -> s
         purpose=purpose,
         target=normalized,
         code=code,
+        delivery_channel="email",
         context={"user_id": str(user.id), "email": email},
     )
     await get_email_provider().send_verification_email(email=email, code=code)
@@ -546,6 +623,7 @@ async def request_phone_change(redis: Redis, *, user: User, raw_phone: str) -> s
         purpose=purpose,
         target=phone,
         code=code,
+        delivery_channel="sms",
         context={"user_id": str(user.id)},
     )
     await _deliver_sms_code(phone=phone, code=code, request_id=challenge_id)

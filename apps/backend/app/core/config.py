@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = ""
     auth_dev_code: str | None = None
+    dev_auth_diagnostics: bool = False
     sms_provider: str = "fake"
     sms_primary_provider: str = "smsby"
     sms_secondary_provider: str | None = None
@@ -185,6 +186,13 @@ class Settings(BaseSettings):
             raise ValueError("SMS message template must contain {code} exactly once")
         return value
 
+    @field_validator("auth_dev_code", "email_dev_code")
+    @classmethod
+    def validate_development_auth_code(cls, value: str | None) -> str | None:
+        if value is not None and (len(value) != 6 or not value.isascii() or not value.isdigit()):
+            raise ValueError("Development authentication codes must contain exactly six digits")
+        return value
+
     @property
     def disabled_sms_provider_names(self) -> frozenset[str]:
         return frozenset(
@@ -193,6 +201,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_payment_security_configuration(self) -> "Settings":
+        if self.dev_auth_diagnostics and self.env in {
+            AppEnvironment.STAGING,
+            AppEnvironment.PRODUCTION,
+        }:
+            raise ValueError(
+                "Development authentication diagnostics are forbidden in staging and production"
+            )
         _ = self.top_up_amounts_minor
         is_fake = self.payment_provider == "fake"
         is_bepaid = self.payment_provider == "bepaid"

@@ -9,13 +9,14 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
-from app.core.config import get_settings
+from app.core.config import AppEnvironment, get_settings
 from app.core.correlation import normalize_or_create_request_id, reset_request_id, set_request_id
 from app.core.database import engine
 from app.core.errors import DomainError
 from app.core.logging import configure_logging
 from app.core.redis_client import close_redis
 from app.integrations.payment_provider.factory import ensure_payment_startup_ready
+from app.modules.auth.dev_router import router as auth_dev_router
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
 from app.modules.health.router import router as health_router
@@ -114,6 +115,8 @@ async def unexpected_error_handler(_: Request, exc: Exception) -> JSONResponse:
 
 app.include_router(health_router)
 app.include_router(auth_router, prefix="/api/v1")
+if settings.env == AppEnvironment.DEVELOPMENT and settings.dev_auth_diagnostics:
+    app.include_router(auth_dev_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
 app.include_router(car_washes_router, prefix="/api/v1")
 app.include_router(owner_router, prefix="/api/v1")

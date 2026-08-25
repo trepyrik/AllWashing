@@ -13,8 +13,12 @@ class AuthRepository {
   Future<bool> hasSession() async =>
       (await _storage.read(key: accessTokenKey))?.isNotEmpty ?? false;
 
-  Future<void> requestCode(String phone) async {
-    await _dio.post<void>('/api/v1/auth/request-code', data: {'phone': phone});
+  Future<String?> requestCode(String phone) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/auth/request-code',
+      data: {'phone': phone},
+    );
+    return _developmentCode(response.data!['challenge_id'] as String);
   }
 
   Future<void> verifyCode(String phone, String code) async {
@@ -44,11 +48,12 @@ class AuthRepository {
     );
   }
 
-  Future<void> requestRegistrationPhoneCode(String phone) async {
-    await _dio.post<void>(
+  Future<String?> requestRegistrationPhoneCode(String phone) async {
+    final response = await _dio.post<Map<String, dynamic>>(
       '/api/v1/auth/registration/phone/request-code',
       data: {'phone': phone},
     );
+    return _developmentCode(response.data!['challenge_id'] as String);
   }
 
   Future<String> verifyRegistrationPhone(String phone, String code) async {
@@ -68,6 +73,17 @@ class AuthRepository {
       data: {'registration_token': registrationToken, 'email': email},
     );
     return response.data!['challenge_id'] as String;
+  }
+
+  Future<String?> developmentCode(String challengeId) =>
+      _developmentCode(challengeId);
+
+  Future<String?> _developmentCode(String challengeId) async {
+    if (!developmentAuthDiagnostics) return null;
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/dev/auth/challenges/$challengeId',
+    );
+    return response.data!['code'] as String;
   }
 
   Future<void> verifyRegistrationEmail(
@@ -233,6 +249,11 @@ class AuthRepository {
     }
   }
 }
+
+const developmentAuthDiagnostics = bool.fromEnvironment(
+  'DEV_AUTH_DIAGNOSTICS',
+  defaultValue: false,
+);
 
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
   return AuthRepository(
