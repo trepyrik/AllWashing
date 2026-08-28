@@ -1,6 +1,7 @@
 import 'package:all_washing_mobile/core/api/api_client.dart';
 import 'package:all_washing_mobile/core/auth/token_store.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -38,14 +39,24 @@ class AuthRepository {
   }
 
   Future<void> _storeTokens(Map<String, dynamic> data) async {
+    final tokens = AuthTokenPair.fromJson(data);
     await _storage.write(
       key: accessTokenKey,
-      value: data['access_token'] as String,
+      value: tokens.accessToken,
     );
     await _storage.write(
       key: refreshTokenKey,
-      value: data['refresh_token'] as String,
+      value: tokens.refreshToken,
     );
+    _developmentLog('token pair stored; validating current user');
+    try {
+      final response = await _dio.get<Map<String, dynamic>>('/api/v1/users/me');
+      _developmentLog('/users/me status ${response.statusCode}');
+    } catch (_) {
+      await clearSession();
+      _developmentLog('/users/me validation failed; token pair cleared');
+      rethrow;
+    }
   }
 
   Future<String?> requestRegistrationPhoneCode(String phone) async {
@@ -250,6 +261,41 @@ class AuthRepository {
   }
 }
 
+class AuthTokenPair {
+  const AuthTokenPair({
+    required this.accessToken,
+    required this.refreshToken,
+    required this.tokenType,
+  });
+
+  factory AuthTokenPair.fromJson(Map<String, dynamic> json) {
+    final accessToken = json['access_token'];
+    final refreshToken = json['refresh_token'];
+    final tokenType = json['token_type'] ?? 'bearer';
+    if (accessToken is! String ||
+        accessToken.isEmpty ||
+        refreshToken is! String ||
+        refreshToken.isEmpty ||
+        tokenType is! String ||
+        tokenType.toLowerCase() != 'bearer') {
+      throw const FormatException('Invalid authentication token response');
+    }
+    return AuthTokenPair(
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+      tokenType: tokenType,
+    );
+  }
+
+  final String accessToken;
+  final String refreshToken;
+  final String tokenType;
+}
+
+void _developmentLog(String message) {
+  if (developmentAuthDiagnostics) debugPrint('[auth] $message');
+}
+
 const developmentAuthDiagnostics = bool.fromEnvironment(
   'DEV_AUTH_DIAGNOSTICS',
   defaultValue: false,
@@ -262,6 +308,6 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
   );
 });
 
-final authProfileProvider = FutureProvider<Map<String, dynamic>>(
+final authProfileProvider = FutureProvider.autoDispose<Map<String, dynamic>>(
   (ref) => ref.read(authRepositoryProvider).getProfile(),
 );

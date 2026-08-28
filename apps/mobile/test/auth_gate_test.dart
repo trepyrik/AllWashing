@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 
 class FakeAuthRepository extends AuthRepository {
   FakeAuthRepository({this.pendingRequest, this.developmentCodeValue})
@@ -18,9 +19,11 @@ class FakeAuthRepository extends AuthRepository {
   String? requestedPhone;
   int registrationCount = 0;
   int passwordLoginCount = 0;
+  int passwordResetCount = 0;
+  bool session = false;
 
   @override
-  Future<bool> hasSession() async => false;
+  Future<bool> hasSession() async => session;
 
   @override
   Future<String?> requestCode(String phone) {
@@ -64,11 +67,22 @@ class FakeAuthRepository extends AuthRepository {
     required String lastName,
   }) async {
     registrationCount++;
+    session = true;
   }
 
   @override
   Future<void> loginPassword(String login, String password) async {
     passwordLoginCount++;
+    session = true;
+  }
+
+  @override
+  Future<void> logout() async => session = false;
+
+  @override
+  Future<String> requestPasswordReset(String identifier) async {
+    passwordResetCount++;
+    return 'password-reset-request';
   }
 }
 
@@ -82,6 +96,41 @@ Widget testApp(FakeAuthRepository repository) => ProviderScope(
 );
 
 void main() {
+  testWidgets('production router shell provides auth-flow navigation', (
+    tester,
+  ) async {
+    final repository = FakeAuthRepository();
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) => const Scaffold(
+            body: Text('Authenticated application'),
+          ),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [authRepositoryProvider.overrideWithValue(repository)],
+        child: MaterialApp.router(
+          routerConfig: router,
+          builder: (context, child) =>
+              AuthGate(child: child ?? const SizedBox.shrink()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Нет аккаунта? Зарегистрироваться'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Создание аккаунта'), findsOneWidget);
+  });
+
   testWidgets('unauthenticated login is a complete Material screen', (
     tester,
   ) async {
@@ -155,6 +204,29 @@ void main() {
     expect(find.text('Пароль'), findsOneWidget);
     expect(find.text('Забыли пароль?'), findsOneWidget);
     expect(find.text('Нет аккаунта? Зарегистрироваться'), findsOneWidget);
+  });
+
+  testWidgets('password reset exposes and prefills a development code', (
+    tester,
+  ) async {
+    final repository = FakeAuthRepository();
+    await tester.pumpWidget(testApp(repository));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Логин и пароль'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Забыли пароль?'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'customer');
+    await tester.tap(find.text('Продолжить'));
+    await tester.pumpAndSettle();
+
+    expect(repository.passwordResetCount, 1);
+    expect(find.text('DEV code: 222222'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '222222',
+    );
   });
 
   testWidgets('password login submits and enters authenticated application', (

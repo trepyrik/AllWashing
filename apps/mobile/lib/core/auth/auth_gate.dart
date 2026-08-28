@@ -16,23 +16,26 @@ class AuthGate extends ConsumerStatefulWidget {
 
 class _AuthGateState extends ConsumerState<AuthGate> {
   late Future<bool> _session;
+  late int _observedSessionVersion;
 
   @override
   void initState() {
     super.initState();
+    _observedSessionVersion = ref.read(authSessionProvider);
     _session = ref.read(authRepositoryProvider).hasSession();
   }
 
   void _signedIn() {
     ref.read(authSessionProvider.notifier).changed();
-    setState(() {
-      _session = Future.value(true);
-    });
   }
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(authSessionProvider);
+    final sessionVersion = ref.watch(authSessionProvider);
+    if (sessionVersion != _observedSessionVersion) {
+      _observedSessionVersion = sessionVersion;
+      _session = ref.read(authRepositoryProvider).hasSession();
+    }
     return FutureBuilder<bool>(
       future: _session,
       builder: (context, snapshot) {
@@ -40,7 +43,11 @@ class _AuthGateState extends ConsumerState<AuthGate> {
           return const Scaffold(body: Center(child: CircularProgressIndicator()));
         }
         if (snapshot.data!) return widget.child;
-        return _AccountEntry(onSignedIn: _signedIn);
+        return Navigator(
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => _AccountEntry(onSignedIn: _signedIn),
+          ),
+        );
       },
     );
   }
@@ -542,8 +549,13 @@ class _PasswordResetScreenState extends ConsumerState<_PasswordResetScreen> {
       final auth = ref.read(authRepositoryProvider);
       if (_step == 0) {
         _requestId = await auth.requestPasswordReset(_identifier.text.trim());
-        _developmentCode = await auth.developmentCode(_requestId!);
-        setState(() => _step = 1);
+        final developmentCode = await auth.developmentCode(_requestId!);
+        if (!mounted) return;
+        setState(() {
+          _developmentCode = developmentCode;
+          if (developmentCode != null) _code.text = developmentCode;
+          _step = 1;
+        });
       } else if (_step == 1) {
         _resetToken = await auth.verifyPasswordReset(_requestId!, _code.text.trim());
         setState(() => _step = 2);

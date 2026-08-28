@@ -76,9 +76,14 @@ async def run_worker_iteration(
                 db,
                 equipment_provider=equipment_provider,
                 limit=settings.payment_settlement_batch_size,
+                newest_first=True,
             )
     except Exception as exc:  # noqa: BLE001 - development loop must survive poisoned work
-        print(f"Local fake worker phase failed phase=equipment error_type={type(exc).__name__}")
+        error_code = getattr(exc, "code", "unclassified")
+        print(
+            "Local fake worker phase failed "
+            f"phase=equipment error_type={type(exc).__name__} error_code={error_code}"
+        )
     try:
         async with session_factory() as db:
             settlement_count = await PaymentSettlementProcessor(

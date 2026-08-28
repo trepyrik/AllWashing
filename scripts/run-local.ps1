@@ -146,6 +146,7 @@ if (-not $Quick) {
 }
 Invoke-Compose @(
     "run", "--rm", "--no-deps", "flutter-toolchain", "build", "web", "--release",
+    "--no-web-resources-cdn",
     "--dart-define=API_BASE_URL=http://127.0.0.1:8000",
     "--dart-define=DEV_AUTH_DIAGNOSTICS=true"
 )

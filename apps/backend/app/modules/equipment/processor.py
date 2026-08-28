@@ -111,7 +111,7 @@ def _mark_unknown_execution(
 
 
 async def _claim_next_command(
-    db: AsyncSession, *, command_id: UUID | None = None
+    db: AsyncSession, *, command_id: UUID | None = None, newest_first: bool = False
 ) -> tuple[bool, EquipmentClaim | None]:
     now = datetime.now(UTC)
     stale_before = now - timedelta(seconds=get_settings().equipment_command_claim_seconds)
@@ -129,10 +129,13 @@ async def _claim_next_command(
     )
     if command_id is not None:
         statement = statement.where(EquipmentCommand.id == command_id)
+    order = (
+        (EquipmentCommand.available_at.desc(), EquipmentCommand.created_at.desc())
+        if newest_first
+        else (EquipmentCommand.available_at, EquipmentCommand.created_at)
+    )
     command = await db.scalar(
-        statement.order_by(EquipmentCommand.available_at, EquipmentCommand.created_at)
-        .with_for_update(skip_locked=True)
-        .limit(1)
+        statement.order_by(*order).with_for_update(skip_locked=True).limit(1)
     )
     if command is None:
         return False, None
@@ -402,9 +405,12 @@ async def process_next_command(
     *,
     equipment_provider: EquipmentProvider,
     command_id: UUID | None = None,
+    newest_first: bool = False,
 ) -> bool:
     async with db.begin():
-        found, claim = await _claim_next_command(db, command_id=command_id)
+        found, claim = await _claim_next_command(
+            db, command_id=command_id, newest_first=newest_first
+        )
     if not found:
         return False
     if claim is None:
@@ -430,10 +436,11 @@ async def process_available_commands(
     *,
     equipment_provider: EquipmentProvider,
     limit: int = 100,
+    newest_first: bool = False,
 ) -> int:
     processed = 0
     while processed < limit and await process_next_command(
-        db, equipment_provider=equipment_provider
+        db, equipment_provider=equipment_provider, newest_first=newest_first
     ):
         processed += 1
     return processed

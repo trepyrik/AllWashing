@@ -163,7 +163,6 @@ class ProfileScreen extends ConsumerWidget {
             OutlinedButton.icon(
               onPressed: () async {
                 await ref.read(authRepositoryProvider).logout();
-                ref.invalidate(authProfileProvider);
                 ref.read(authSessionProvider.notifier).changed();
               },
               icon: const Icon(Icons.logout_rounded),

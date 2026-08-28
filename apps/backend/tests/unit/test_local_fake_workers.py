@@ -90,10 +90,11 @@ async def test_worker_iteration_processes_bounded_phases_in_dependency_order(
         sessions.append(session)
         yield session
 
-    async def process_equipment(db, *, equipment_provider, limit):
+    async def process_equipment(db, *, equipment_provider, limit, newest_first):
         assert db is sessions[0]
         assert equipment_provider is not None
         assert limit == 7
+        assert newest_first is True
         events.append("equipment")
         return 2
 
