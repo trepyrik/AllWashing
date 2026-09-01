@@ -138,6 +138,14 @@ async function clickTab(page, name) {
   await page.getByRole('tab', { name, exact: true }).last().click();
 }
 
+async function clickSemanticText(page, text) {
+  await page
+    .locator('flt-semantics[flt-tappable]')
+    .filter({ hasText: text })
+    .last()
+    .click();
+}
+
 async function enterInput(page, field, value, description) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await field.click();
@@ -207,15 +215,21 @@ async function assertAuthenticated(page) {
 async function paymentCapableDemoWash() {
   const url = new URL('/api/v1/car-washes/nearby', apiBaseUrl);
   url.search = new URLSearchParams({
-    lat: '53.9072',
-    lon: '27.5481',
+    lat: '53.8932',
+    lon: '27.5478',
     radius: '100',
   });
   const response = await fetch(url);
   assert.equal(response.status, 200, 'Demo wash discovery failed');
   const washes = await response.json();
-  const wash = washes.find((item) => item.name === 'AllWashing Demo Riverside');
-  assert.ok(wash, 'Payment-capable Riverside seed was not discoverable');
+  const wash = washes.find(
+    (item) =>
+      item.name === 'AllWashing Demo University' &&
+      item.required_plan === 'PLUS' &&
+      item.is_accessible &&
+      item.available_stations_count > 0,
+  );
+  assert.ok(wash, 'Available payment-capable PLUS seed was not discoverable');
   return wash;
 }
 
@@ -254,12 +268,13 @@ async function passwordLogin(page, password, expectedStatus = 200) {
 }
 
 const browser = await chromium.launch({ executablePath, headless: true });
+let page;
 
 try {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
   });
-  const page = await context.newPage();
+  page = await context.newPage();
   page.setDefaultTimeout(20_000);
 
   page.on('console', (message) => {
@@ -405,6 +420,44 @@ try {
     assert.ok(subscriptionText.includes(plan), `Subscription catalog omitted ${plan}`);
   }
 
+  await clickSemanticText(page, 'Plus');
+  const subscriptionPurchasePromise = waitForApi(
+    page,
+    'POST',
+    '/api/v1/subscriptions/purchases',
+  );
+  const subscriptionAuthorizationPromise = waitForApiPattern(
+    context,
+    'GET',
+    /^\/api\/v1\/dev\/fake-payments\/[^/]+\/authorize$/,
+  );
+  const subscriptionPopupPromise = context.waitForEvent('page');
+  const [subscriptionPurchase, subscriptionAuthorization, subscriptionPopup] =
+    await Promise.all([
+      subscriptionPurchasePromise,
+      subscriptionAuthorizationPromise,
+      subscriptionPopupPromise,
+      clickButton(page, 'Перейти к защищённой оплате'),
+    ]);
+  assert.equal(subscriptionPurchase.status(), 201, 'PLUS purchase was not created');
+  assertSuccess(subscriptionAuthorization, 'PLUS fake provider authorization');
+  await subscriptionPopup.close();
+  await page.bringToFront();
+
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const text = await semanticText(page);
+    if (text.includes('Текущий план: Plus')) break;
+    const refresh = page.getByRole('button', {
+      name: 'Обновить статус',
+      exact: true,
+    });
+    if (await refresh.count() && await refresh.isEnabled()) {
+      await refresh.click({ timeout: 2000 }).catch(() => {});
+    }
+    await page.waitForTimeout(1000);
+  }
+  await waitForSemanticText(page, 'Текущий план: Plus');
+
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.locator('flutter-view').waitFor({ state: 'attached' });
   await enableSemantics(page);
@@ -516,16 +569,18 @@ try {
   await waitForSemanticText(page, payableWash.name);
   await waitForSemanticText(page, 'Выберите пост');
   const reservationPromise = waitForApiPattern(
-    context,
+    page,
     'POST',
     /^\/api\/v1\/stations\/[^/]+\/reservations$/,
   );
-  await page
-    .locator('flt-semantics[flt-tappable]')
-    .filter({ hasText: 'Свободен' })
-    .first()
-    .click();
-  const reservationResponse = await reservationPromise;
+  const [reservationResponse] = await Promise.all([
+    reservationPromise,
+    page
+      .locator('flt-semantics[flt-tappable]')
+      .filter({ hasText: 'Свободен' })
+      .first()
+      .click(),
+  ]);
   assertSuccess(reservationResponse, 'wash reservation');
   await waitForSemanticText(page, 'Банковская карта');
   await waitForSemanticText(page, 'Оплатить картой');
@@ -537,13 +592,13 @@ try {
     /^\/api\/v1\/dev\/fake-payments\/[^/]+\/authorize$/,
   );
   const popupPromise = context.waitForEvent('page');
-  await clickButton(page, 'Оплатить картой');
-  const paymentCreate = await paymentCreatePromise;
-  assertSuccess(paymentCreate, 'fake card payment creation');
-  const [fakeAuthorization, popup] = await Promise.all([
+  const [paymentCreate, fakeAuthorization, popup] = await Promise.all([
+    paymentCreatePromise,
     fakeAuthorizationPromise,
     popupPromise,
+    clickButton(page, 'Оплатить картой'),
   ]);
+  assertSuccess(paymentCreate, 'fake card payment creation');
   assertSuccess(fakeAuthorization, 'fake provider authorization');
   await popup.close();
   await page.bringToFront();
@@ -593,7 +648,10 @@ try {
     [],
     'Browser console contained fatal errors',
   );
-  assert.deepEqual(requestFailures, [], 'Browser requests failed');
+  const unexpectedRequestFailures = requestFailures.filter(({ url, error }) =>
+    !(url.startsWith('https://tile.openstreetmap.org/') && error === 'net::ERR_ABORTED'),
+  );
+  assert.deepEqual(unexpectedRequestFailures, [], 'Browser requests failed');
 
   const cacheAfter = await page.evaluate(async () => ({
     serviceWorkers: (await navigator.serviceWorker.getRegistrations()).length,
@@ -633,9 +691,23 @@ try {
     browserConsoleFatalErrors: unexpectedConsoleErrors.length,
     expectedAuthRejectionConsoleMessages: expectedAuthRejectionConsole.length,
     browserPageErrors: pageErrors.length,
-    browserRequestFailures: requestFailures.length,
+    browserRequestFailures: unexpectedRequestFailures.length,
+    navigationAbortedMapTiles: requestFailures.length - unexpectedRequestFailures.length,
     apiEvents,
   }, null, 2));
+} catch (error) {
+  console.error(JSON.stringify({
+    result: 'FAIL',
+    error: error instanceof Error ? error.stack : String(error),
+    semanticText: page
+      ? await semanticText(page).catch(() => '<unavailable>')
+      : '<unavailable>',
+    pageErrors,
+    fatalConsole,
+    requestFailures,
+    apiEvents,
+  }, null, 2));
+  throw error;
 } finally {
   await browser.close();
 }

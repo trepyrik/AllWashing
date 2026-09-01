@@ -108,6 +108,10 @@ async def nearby(
         wash_point = func.ST_SetSRID(func.ST_MakePoint(CarWash.longitude, CarWash.latitude), 4326)
         distance = func.ST_DistanceSphere(wash_point, origin)
         query = query.add_columns(distance.label("distance_meters")).where(distance <= radius)
+    if distance is not None:
+        query = query.order_by(distance, CarWash.name, CarWash.id)
+    else:
+        query = query.order_by(CarWash.name, CarWash.id)
     query = query.limit(500)
     rows = (await db.execute(query)).all()
     wash_ids = [row[0].id for row in rows]

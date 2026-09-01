@@ -134,9 +134,7 @@ async def _claim_next_command(
         if newest_first
         else (EquipmentCommand.available_at, EquipmentCommand.created_at)
     )
-    command = await db.scalar(
-        statement.order_by(*order).with_for_update(skip_locked=True).limit(1)
-    )
+    command = await db.scalar(statement.order_by(*order).with_for_update(skip_locked=True).limit(1))
     if command is None:
         return False, None
 
