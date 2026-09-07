@@ -46,8 +46,7 @@ async def register(
     email = email or unique_email()
     username = username or unique_username()
     sms_code = get_settings().auth_dev_code
-    email_code = get_settings().email_dev_code
-    assert sms_code and email_code
+    assert sms_code
     requested = await client.post(
         "/api/v1/auth/registration/phone/request-code", json={"phone": phone}
     )
@@ -58,25 +57,12 @@ async def register(
     )
     assert verified_phone.status_code == 200
     registration_token = verified_phone.json()["registration_token"]
-    requested_email = await client.post(
-        "/api/v1/auth/registration/email/request-verification",
-        json={"registration_token": registration_token, "email": email},
-    )
-    assert requested_email.status_code == 202
-    verified_email = await client.post(
-        "/api/v1/auth/registration/email/verify",
-        json={
-            "registration_token": registration_token,
-            "challenge_id": requested_email.json()["challenge_id"],
-            "code": email_code,
-        },
-    )
-    assert verified_email.status_code == 204
     completed = await client.post(
         "/api/v1/auth/register",
         json={
             "registration_token": registration_token,
             "username": username,
+            "email": email,
             "password": password,
             "first_name": "Иван",
             "last_name": "Иванов",
@@ -93,27 +79,25 @@ def auth_headers(tokens: dict[str, str]) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_registration_requires_phone_and_email_proofs_and_returns_free() -> None:
+async def test_registration_requires_phone_proof_and_returns_free() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         phone = unique_phone()
         code = get_settings().auth_dev_code
         assert code
         await client.post("/api/v1/auth/registration/phone/request-code", json={"phone": phone})
-        phone_proof = await client.post(
-            "/api/v1/auth/registration/phone/verify", json={"phone": phone, "code": code}
-        )
         rejected = await client.post(
             "/api/v1/auth/register",
             json={
-                "registration_token": phone_proof.json()["registration_token"],
+                "registration_token": "invalid-registration-token",
                 "username": unique_username(),
+                "email": unique_email(),
                 "password": "correct horse battery staple",
                 "first_name": "A",
                 "last_name": "B",
                 "terms_accepted": True,
             },
         )
-        assert rejected.status_code == 401
+        assert rejected.status_code in {401, 422}
         tokens, identity = await register(client)
         profile = await client.get("/api/v1/users/me", headers=auth_headers(tokens))
         subscription = await client.get("/api/v1/subscriptions/me", headers=auth_headers(tokens))
@@ -122,7 +106,7 @@ async def test_registration_requires_phone_and_email_proofs_and_returns_free() -
     assert body["phone"] == identity["phone"]
     assert body["email"] == identity["email"]
     assert body["username"] == identity["username"]
-    assert body["phone_verified_at"] and body["email_verified_at"]
+    assert body["phone_verified_at"] and body["email_verified_at"] is None
     assert "password_hash" not in body
     assert subscription.status_code == 200
     assert subscription.json()["code"] == "FREE"
@@ -141,11 +125,9 @@ async def test_registration_uniqueness_and_case_insensitive_username() -> None:
             email = overrides.get("email", unique_email())
             username = overrides.get("username", unique_username())
             sms = get_settings().auth_dev_code
-            email_code = get_settings().email_dev_code
-            assert sms and email_code
+            assert sms
             await get_redis().delete(
                 _target_key("cooldown", "registration_phone", phone),
-                _target_key("cooldown", "registration_email", email),
             )
             await client.post("/api/v1/auth/registration/phone/request-code", json={"phone": phone})
             phone_result = await client.post(
@@ -153,23 +135,12 @@ async def test_registration_uniqueness_and_case_insensitive_username() -> None:
                 json={"phone": phone, "code": sms},
             )
             token = phone_result.json()["registration_token"]
-            email_result = await client.post(
-                "/api/v1/auth/registration/email/request-verification",
-                json={"registration_token": token, "email": email},
-            )
-            await client.post(
-                "/api/v1/auth/registration/email/verify",
-                json={
-                    "registration_token": token,
-                    "challenge_id": email_result.json()["challenge_id"],
-                    "code": email_code,
-                },
-            )
             duplicate = await client.post(
                 "/api/v1/auth/register",
                 json={
                     "registration_token": token,
                     "username": username,
+                    "email": email,
                     "password": "correct horse battery staple",
                     "first_name": "A",
                     "last_name": "B",

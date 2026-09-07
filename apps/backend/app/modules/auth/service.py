@@ -406,6 +406,7 @@ async def register_user(
     *,
     registration_token: str,
     username: str,
+    email: str,
     password: str,
     first_name: str,
     last_name: str,
@@ -418,16 +419,23 @@ async def register_user(
     if raw is None:
         raise HTTPException(status_code=401, detail="Registration session expired")
     session = json.loads(raw)
-    if not session.get("phone_verified") or not session.get("email_verified"):
-        raise HTTPException(status_code=401, detail="Phone and email verification are required")
+    if not session.get("phone_verified"):
+        raise HTTPException(status_code=401, detail="Phone verification is required")
+    _, email_key = normalize_email(email)
     display_username, normalized_username = normalize_username(username)
+    if await get_user_by_phone(db, str(session["phone"])) is not None:
+        raise HTTPException(status_code=409, detail="Этот номер уже зарегистрирован.")
+    if await get_user_by_email(db, email_key) is not None:
+        raise HTTPException(status_code=409, detail="Этот email уже используется.")
+    if await get_user_by_username(db, normalized_username) is not None:
+        raise HTTPException(status_code=409, detail="Такой логин уже занят.")
     now = datetime.now(UTC)
     user = User(
         phone=str(session["phone"]),
         phone_verified_at=now,
-        email=str(session["email"]),
-        email_normalized=str(session["email_normalized"]),
-        email_verified_at=now,
+        email=email_key,
+        email_normalized=email_key,
+        email_verified_at=None,
         username=display_username,
         username_normalized=normalized_username,
         password_hash=hash_password(password),

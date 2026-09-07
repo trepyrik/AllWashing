@@ -171,6 +171,19 @@ $null = Wait-Url "backend readiness" "http://127.0.0.1:8000/ready"
 $null = Wait-Url "admin Web" "http://127.0.0.1:8080"
 $customerIndex = Wait-Url "customer Web" "http://127.0.0.1:9191"
 
+Write-Check "Canonical six-wash development catalog"
+$acceptanceStatus = Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8000/api/v1/dev/local-acceptance/status" -TimeoutSec 10
+if ($acceptanceStatus.demo.washes -ne 6) {
+    throw "Expected 6 canonical demo washes, found $($acceptanceStatus.demo.washes)"
+}
+foreach ($plan in @("FREE", "PLUS", "MAX")) {
+    if ($acceptanceStatus.demo.by_plan.$plan -ne 2) {
+        throw "Expected 2 $plan-access demo washes, found $($acceptanceStatus.demo.by_plan.$plan)"
+    }
+}
+Write-Pass "Demo catalog has 2 FREE, 2 PLUS, and 2 MAX washes"
+
 Write-Check "CORS preflight from both supported customer origins"
 foreach ($origin in @("http://localhost:9191", "http://127.0.0.1:9191")) {
     $cors = Invoke-WebRequest -UseBasicParsing -Method Options `
@@ -257,8 +270,23 @@ if ($null -ne $browser) {
         }
     }
 } else {
-    Write-Host "[SKIP]  Chrome/Edge not installed; HTTP/static smoke passed" -ForegroundColor Yellow
+    throw "Chrome or Edge is required for real-browser acceptance"
 }
+
+Write-Check "Complete real-browser customer journey"
+$node = Get-Command node -ErrorAction SilentlyContinue
+$npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if ($null -eq $node -or $null -eq $npm) {
+    throw "Node.js and npm are required for real-browser acceptance"
+}
+$playwrightModule = Join-Path $repositoryRoot "apps\web\node_modules\playwright-core"
+if (-not (Test-Path -LiteralPath $playwrightModule)) {
+    throw "Vue dependencies are missing. Run npm ci in apps/web before local acceptance."
+}
+$env:CHROME_PATH = $browser
+& npm.cmd --prefix (Join-Path $repositoryRoot "apps\web") run test:e2e:customer
+if ($LASTEXITCODE -ne 0) { throw "Real-browser customer acceptance failed" }
+Write-Pass "Registration, auth, subscriptions, reservation, and payment browser journey"
 
 Write-Check "Final service status"
 $runningServices = & docker @composePrefix ps --status running --services
@@ -278,12 +306,22 @@ Write-Host "Backend:  http://127.0.0.1:8000"
 Write-Host "Swagger:  http://127.0.0.1:8000/docs"
 Write-Host "Customer: http://127.0.0.1:9191"
 Write-Host "Admin:    http://127.0.0.1:8080"
+Write-Host "Dashboard:http://127.0.0.1:8080/local-acceptance"
 Write-Host ""
 Write-Host "Providers:"
 Write-Host "SMS     fake"
 Write-Host "Email   fake"
 Write-Host "Payment fake"
 Write-Host "Equipment fake"
+Write-Host ""
+Write-Host "Demo:"
+Write-Host "Washes  6 (FREE 2 / PLUS 2 / MAX 2)"
+Write-Host ""
+Write-Host "Automated acceptance:"
+Write-Host "Backend      PASS"
+Write-Host "Flutter      PASS"
+Write-Host "Vue          PASS"
+Write-Host "Browser E2E  PASS"
 Write-Host ""
 Write-Host "Manual registration:"
 Write-Host "1. Open Customer and click Register."
@@ -293,7 +331,7 @@ Write-Host "4. Use the displayed DEV email code."
 Write-Host "5. Finish registration and confirm the FREE plan."
 Write-Host "6. Open Map, reserve a station, and use the fake card checkout."
 Write-Host ""
-Write-Host "READY FOR MANUAL REGISTRATION" -ForegroundColor Green
+Write-Host "READY FOR MANUAL ACCEPTANCE" -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Green
 
 if ($OpenBrowser) {

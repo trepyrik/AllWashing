@@ -347,7 +347,6 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
   bool _obscure = true;
   bool _busy = false;
   String? _registrationToken;
-  String? _emailChallengeId;
   String? _developmentCode;
   String? _error;
 
@@ -370,7 +369,15 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
 
   Future<void> _next() async {
     if (_busy) return;
-    if (_step == 0 && (_password.text != _confirm.text || !_terms)) {
+    if (_step == 0 &&
+        (_firstName.text.trim().isEmpty ||
+            _lastName.text.trim().isEmpty ||
+            _username.text.trim().isEmpty ||
+            _email.text.trim().isEmpty ||
+            _phone.text.trim().isEmpty ||
+            _password.text.length < 12 ||
+            _password.text != _confirm.text ||
+            !_terms)) {
       setState(() => _error = 'Проверьте пароли и примите условия использования.');
       return;
     }
@@ -393,22 +400,13 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
           _phone.text.trim(),
           _code.text.trim(),
         );
-        _emailChallengeId = await auth.requestRegistrationEmail(
-          _registrationToken!,
-          _email.text.trim(),
-        );
-        _developmentCode = await auth.developmentCode(_emailChallengeId!);
         _code.clear();
         setState(() => _step = 2);
       } else {
-        await auth.verifyRegistrationEmail(
-          _registrationToken!,
-          _emailChallengeId!,
-          _code.text.trim(),
-        );
         await auth.register(
           registrationToken: _registrationToken!,
           username: _username.text.trim(),
+          email: _email.text.trim(),
           password: _password.text,
           firstName: _firstName.text.trim(),
           lastName: _lastName.text.trim(),
@@ -430,10 +428,10 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            LinearProgressIndicator(value: (_step + 1) / 3),
+            LinearProgressIndicator(value: (_step + 1) / 2),
             const SizedBox(height: 18),
             Text(
-              ['Данные аккаунта', 'Подтверждение телефона', 'Подтверждение email'][_step],
+              ['Данные аккаунта', 'Подтверждение телефона', 'Создание аккаунта'][_step],
               style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 18),
@@ -484,15 +482,15 @@ class _RegistrationScreenState extends ConsumerState<_RegistrationScreen> {
               Text(
                 _step == 1
                     ? 'Введите код, отправленный на ${_maskPhone(_phone.text)}'
-                    : 'Введите код из письма для ${_maskEmail(_email.text)}',
+                    : 'Телефон подтверждён. Нажмите «Создать аккаунт».',
               ),
-              if (_developmentCode != null)
+              if (_developmentCode != null && _step == 1)
                 Text(
                   'DEV code: $_developmentCode',
                   key: const Key('registration-development-code'),
                 ),
               const SizedBox(height: 12),
-              TextField(
+              if (_step == 1) TextField(
                 controller: _code,
                 keyboardType: TextInputType.number,
                 autofillHints: const [AutofillHints.oneTimeCode],

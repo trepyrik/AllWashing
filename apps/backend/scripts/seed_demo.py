@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 import app.db.models  # noqa: F401
 from app.core.config import AppEnvironment, get_settings
@@ -50,6 +50,27 @@ WASHES = (
         SubscriptionPlanCode.PLUS,
     ),
     ("AllWashing Demo Ring", "Демо-кольцевая, 3", 53.9270, 27.6130, SubscriptionPlanCode.MAX),
+    (
+        "AllWashing Demo Victory Park",
+        "Демо-парк, 18",
+        53.9218,
+        27.5327,
+        SubscriptionPlanCode.FREE,
+    ),
+    (
+        "AllWashing Demo Business District",
+        "Демо-деловая, 7",
+        53.8898,
+        27.5765,
+        SubscriptionPlanCode.PLUS,
+    ),
+    (
+        "AllWashing Demo Airport Road",
+        "Демо-аэропорт, 42",
+        53.9344,
+        27.6812,
+        SubscriptionPlanCode.MAX,
+    ),
 )
 
 
@@ -57,6 +78,11 @@ async def add_wash(session, company: Company, spec) -> CarWash:
     name, address, latitude, longitude, _ = spec
     existing = await session.scalar(select(CarWash).where(CarWash.name == name))
     if existing is not None:
+        await session.execute(
+            update(WashStation)
+            .where(WashStation.car_wash_id == existing.id)
+            .values(supports_add_credit=True)
+        )
         return existing
     wash = CarWash(
         company=company,
@@ -68,7 +94,10 @@ async def add_wash(session, company: Company, spec) -> CarWash:
         is_open_24_7=True,
         minimum_price_minor=500,
     )
-    stations = [WashStation(number=index, name=f"Пост {index}") for index in range(1, 4)]
+    stations = [
+        WashStation(number=index, name=f"Пост {index}", supports_add_credit=True)
+        for index in range(1, 4)
+    ]
     wash.stations = stations
     tariff_plan = TariffPlan(name="Демонстрационный тариф")
     wash.tariff_plans = [tariff_plan]

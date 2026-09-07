@@ -213,24 +213,25 @@ async function assertAuthenticated(page) {
 }
 
 async function paymentCapableDemoWash() {
-  const url = new URL('/api/v1/car-washes/nearby', apiBaseUrl);
-  url.search = new URLSearchParams({
-    lat: '53.8932',
-    lon: '27.5478',
-    radius: '100',
-  });
-  const response = await fetch(url);
-  assert.equal(response.status, 200, 'Demo wash discovery failed');
-  const washes = await response.json();
-  const wash = washes.find(
-    (item) =>
-      item.name === 'AllWashing Demo University' &&
-      item.required_plan === 'PLUS' &&
-      item.is_accessible &&
-      item.available_stations_count > 0,
-  );
-  assert.ok(wash, 'Available payment-capable PLUS seed was not discoverable');
-  return wash;
+  const candidates = [
+    ['AllWashing Demo University', '53.8932', '27.5478'],
+    ['AllWashing Demo Business District', '53.8898', '27.5765'],
+  ];
+  for (const [name, lat, lon] of candidates) {
+    const url = new URL('/api/v1/car-washes/nearby', apiBaseUrl);
+    url.search = new URLSearchParams({ lat, lon, radius: '100' });
+    const response = await fetch(url);
+    assert.equal(response.status, 200, 'Demo wash discovery failed');
+    const washes = await response.json();
+    const wash = washes.find(
+      (item) =>
+        item.name === name &&
+        item.required_plan === 'PLUS' &&
+        item.available_stations_count > 0,
+    );
+    if (wash) return wash;
+  }
+  assert.fail('Available payment-capable PLUS seed was not discoverable');
 }
 
 async function openProfile(page) {
@@ -341,39 +342,18 @@ try {
     'POST',
     '/api/v1/auth/registration/phone/verify',
   );
-  const emailRequestPromise = waitForApi(
-    page,
-    'POST',
-    '/api/v1/auth/registration/email/request-verification',
-  );
-  const emailDiagnosticPromise = waitForDiagnostic(page).catch(() => null);
   await clickButton(page, 'Продолжить');
-  const [phoneVerify, emailRequest] = await Promise.all([
+  const [phoneVerify] = await Promise.all([
     phoneVerifyPromise,
-    emailRequestPromise,
   ]);
   assertSuccess(phoneVerify, 'registration phone verification');
-  assertSuccess(emailRequest, 'registration email request');
-  const emailDiagnostic = await emailDiagnosticPromise;
-  assert.ok(emailDiagnostic, 'registration email diagnostic was not requested');
-  assertSuccess(emailDiagnostic, 'registration email diagnostic');
-  const emailCode = await developmentCode(page);
-  await enterText(page, 'Шестизначный код', emailCode);
-
-  const emailVerifyPromise = waitForApi(
-    page,
-    'POST',
-    '/api/v1/auth/registration/email/verify',
-  );
   const registerPromise = waitForApi(page, 'POST', '/api/v1/auth/register');
   const registerMePromise = waitForApi(page, 'GET', '/api/v1/users/me');
   await clickButton(page, 'Завершить');
-  const [emailVerify, register, registerMe] = await Promise.all([
-    emailVerifyPromise,
+  const [register, registerMe] = await Promise.all([
     registerPromise,
     registerMePromise,
   ]);
-  assertSuccess(emailVerify, 'registration email verification');
   assertSuccess(register, 'registration');
   assertSuccess(registerMe, '/users/me after registration');
   await assertAuthenticated(page);
@@ -396,8 +376,16 @@ try {
     assert.ok(profileText.includes(expected), `Profile did not render ${expected}`);
   }
 
+  const mapNearbyPromise = waitForApi(page, 'GET', '/api/v1/car-washes/nearby');
   await clickTab(page, 'Карта');
   await waitForSemanticText(page, 'Карта');
+  const mapNearbyResponse = await mapNearbyPromise;
+  assertSuccess(mapNearbyResponse, 'map nearby catalog');
+  const mapWashes = await mapNearbyResponse.json();
+  assert.ok(
+    mapWashes.filter((wash) => wash.name.startsWith('AllWashing Demo ')).length >= 6,
+    'Map did not receive the six deterministic demo washes',
+  );
   await page.waitForTimeout(1000);
   const catalogResponsePromise = waitForApi(
     page,
@@ -609,13 +597,33 @@ try {
       name: 'Обновить статус',
       exact: true,
     });
-    if (await refresh.count()) await refresh.click();
+    if (await refresh.count() && await refresh.isEnabled()) {
+      await refresh.click({ timeout: 2000 }).catch(() => {});
+    }
     await page.waitForTimeout(1000);
   }
   assert.ok(
     (await semanticText(page)).includes('Оплата прошла успешно'),
     'Fake wash payment did not reach PAID in the real Flutter UI',
   );
+
+  const activeSessionPromise = waitForApi(
+    page,
+    'GET',
+    '/api/v1/wash-sessions/active',
+  );
+  await page.evaluate(() => {
+    window.location.hash = '/session/active';
+  });
+  await waitForSemanticText(page, 'Активная мойка');
+  const activeSessionResponse = await activeSessionPromise;
+  assertSuccess(activeSessionResponse, 'active wash session');
+  const activeSession = await activeSessionResponse.json();
+  assert.ok(
+    ['STARTED', 'ACTIVE'].includes(activeSession.status),
+    `Wash session did not start: ${activeSession.status}`,
+  );
+  await waitForSemanticText(page, 'Пополнить');
 
   await Promise.all(responseTasks);
   const apiOrigins = new Set(apiEvents.map((event) => new URL(event.url).origin));

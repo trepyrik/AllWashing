@@ -62,6 +62,7 @@ class FakeAuthRepository extends AuthRepository {
   Future<void> register({
     required String registrationToken,
     required String username,
+    required String email,
     required String password,
     required String firstName,
     required String lastName,
@@ -275,8 +276,6 @@ void main() {
     await tester.tap(find.text('Продолжить'));
     await tester.pumpAndSettle();
 
-    expect(find.text('DEV code: 222222'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '222222');
     await tester.tap(find.text('Завершить'));
     await tester.pumpAndSettle();
 

@@ -73,6 +73,17 @@ input:focus, select:focus { border-color: #1268e5; box-shadow: 0 0 0 4px rgb(18 
 .metrics article > span { font-weight: 650; }
 .metrics strong { font-size: 30px; letter-spacing: -.03em; }
 
+.local-acceptance { display: grid; gap: 24px; }
+.acceptance-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.acceptance-grid article { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.acceptance-grid article > span, .acceptance-list span { color: #667085; text-transform: capitalize; }
+.acceptance-pass { color: #166534; }
+.acceptance-section { display: grid; gap: 14px; }
+.acceptance-list, .acceptance-links { display: grid; gap: 10px; }
+.acceptance-list > div { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-bottom: 10px; border-bottom: 1px solid #e7ebf2; }
+.acceptance-list > div:last-child { padding-bottom: 0; border-bottom: 0; }
+.acceptance-links a { color: #125bc0; overflow-wrap: anywhere; }
+
 .wash-section { display: grid; gap: 18px; }
 .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; }
 .section-heading h2 { margin-bottom: 0; font-size: 28px; letter-spacing: -.025em; }
@@ -166,6 +177,7 @@ input:focus, select:focus { border-color: #1268e5; box-shadow: 0 0 0 4px rgb(18 
   .owner-topbar-inner { grid-template-columns: auto 1fr; }
   .owner-session { grid-column: 1 / -1; justify-content: flex-end; }
   .metrics { grid-template-columns: repeat(2, 1fr); }
+  .acceptance-grid { grid-template-columns: 1fr; }
   .wash-details-grid { grid-template-columns: 1fr; }
   .station-panel { border-right: 0; border-bottom: 1px solid #e7ebf2; }
   .company-strip { grid-template-columns: 1fr 1fr; }

@@ -7,6 +7,12 @@ later restart, `.\logs-local.cmd` for service logs, and `.\stop-local.cmd` to st
 removing data. See [local testing](docs/local-testing.md) and
 [manual registration](docs/manual-registration.md).
 
+READY is printed only after the compiled Flutter customer application completes the real-browser
+registration, login, subscription, reservation, and fake-payment journey. Then open the customer
+at http://localhost:9191. A development-only status dashboard is available at
+http://localhost:8080/local-acceptance. Local SMS, email, payment, and equipment providers are
+explicitly fake; real providers require their own credentials and are not claimed by this check.
+
 ## Sprint 3 fake payment flow
 
 Sprint 3 adds PostgreSQL-backed station reservations, an explicit payment state machine,

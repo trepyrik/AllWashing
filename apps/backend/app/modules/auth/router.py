@@ -127,6 +127,7 @@ async def register(payload: RegisterRequest, db: Db, redis: RedisDependency) -> 
         redis,
         registration_token=payload.registration_token,
         username=payload.username,
+        email=payload.email,
         password=payload.password,
         first_name=payload.first_name,
         last_name=payload.last_name,

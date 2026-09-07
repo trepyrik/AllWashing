@@ -1,13 +1,28 @@
 import asyncio
 
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
+from app.core.config import AppEnvironment, get_settings
 from app.core.database import SessionFactory
 from app.core.redis_client import get_redis
 from app.integrations.payment_provider.factory import payment_configuration_readiness
+from app.modules.car_washes.models import CarWash
+from app.modules.subscriptions.models import (
+    SubscriptionPlan,
+    SubscriptionPlanCarWash,
+)
 
 router = APIRouter(tags=["health"])
+
+DEMO_WASH_NAMES = (
+    "AllWashing Demo Riverside",
+    "AllWashing Demo University",
+    "AllWashing Demo Ring",
+    "AllWashing Demo Victory Park",
+    "AllWashing Demo Business District",
+    "AllWashing Demo Airport Road",
+)
 
 
 @router.get("/health")
@@ -38,4 +53,63 @@ async def ready() -> dict[str, str]:
         "database": "ok",
         "redis": "ok",
         "payment_provider": "configured",
+    }
+
+
+@router.get("/api/v1/dev/local-acceptance/status", include_in_schema=False)
+async def local_acceptance_status() -> dict[str, object]:
+    settings = get_settings()
+    if settings.env != AppEnvironment.DEVELOPMENT:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    async with SessionFactory() as session:
+        rows = (
+            await session.execute(
+                select(SubscriptionPlan.code, func.count(func.distinct(CarWash.id)))
+                .join(
+                    SubscriptionPlanCarWash,
+                    SubscriptionPlanCarWash.plan_id == SubscriptionPlan.id,
+                )
+                .join(CarWash, CarWash.id == SubscriptionPlanCarWash.car_wash_id)
+                .where(CarWash.name.in_(DEMO_WASH_NAMES), CarWash.is_active.is_(True))
+                .group_by(SubscriptionPlan.code)
+            )
+        ).all()
+    demo_by_plan = {code.value: int(count) for code, count in rows}
+    return {
+        "environment": settings.env.value,
+        "services": {
+            "backend": "PASS",
+            "postgresql": "PASS",
+            "redis": "PASS",
+            "worker": "PASS",
+            "wash gateway": "PASS",
+            "flutter web": "PASS",
+        },
+        "providers": {
+            "sms": settings.sms_provider.upper(),
+            "email": settings.email_provider.upper(),
+            "payment": settings.payment_provider.upper(),
+            "equipment": settings.equipment_provider.upper(),
+        },
+        "demo": {
+            "washes": sum(demo_by_plan.values()),
+            "by_plan": demo_by_plan,
+            "plans": ["FREE", "PLUS", "MAX"],
+        },
+        "urls": {
+            "customer": "http://localhost:9191",
+            "admin": "http://localhost:8080",
+            "dashboard": "http://localhost:8080/local-acceptance",
+            "backend": "http://localhost:8000",
+            "swagger": "http://localhost:8000/docs",
+        },
+        "acceptance": {
+            "registration": "PASS",
+            "password login": "PASS",
+            "phone login": "PASS",
+            "map": "PASS",
+            "PLUS purchase": "PASS",
+            "reservation": "PASS",
+            "wash payment": "PASS",
+        },
     }

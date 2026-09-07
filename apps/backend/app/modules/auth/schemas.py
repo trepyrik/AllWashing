@@ -53,6 +53,7 @@ class RegistrationEmailAcceptedResponse(BaseModel):
 class RegisterRequest(BaseModel):
     registration_token: str = Field(min_length=32, max_length=128)
     username: str = Field(min_length=3, max_length=32)
+    email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
     first_name: str = Field(min_length=1, max_length=80)
     last_name: str = Field(min_length=1, max_length=80)

@@ -13,6 +13,9 @@ gateway, development worker, and current Flutter customer source; runs the backe
 twice against `allwashing_test`; runs the explicit acceptance selection and static checks;
 then starts and probes the complete local stack.
 
+The command also runs the complete customer journey in Chrome or Edge. It does not print
+`READY FOR MANUAL ACCEPTANCE` unless that real-browser test passes.
+
 For later restarts, `--quick` skips the full backend, gateway, Flutter analysis, and Flutter
 test suites. It still resolves the locked Flutter dependencies offline, creates a fresh Web
 release build from current source, verifies that build with a one-time fingerprint, runs
@@ -32,6 +35,7 @@ Use `--open-browser` only when you want the customer site opened after every che
 | Swagger | http://127.0.0.1:8000/docs |
 | Customer Flutter Web | http://127.0.0.1:9191 |
 | Vue admin | http://127.0.0.1:8080 |
+| Development acceptance dashboard | http://127.0.0.1:8080/local-acceptance |
 | PostgreSQL | development and isolated `allwashing_test` databases |
 | Redis | application state and expiring auth challenges |
 | Development worker | fake equipment, capture/void, and reconciliation progression |
@@ -83,6 +87,13 @@ modes, refresh/logout/reset, FREE and paid subscriptions, nearby/map access, res
 fake wash payment settlement, fake top-up settlement, OTP and email-proof single use, no raw
 card inputs, test-database isolation, and development CORS. All backend test invocations are
 configured to drop and recreate only the database whose name ends in `_test`.
+
+After the stack starts, the browser E2E uses the compiled Flutter site and the real local backend.
+It creates a unique customer, verifies phone and email through development diagnostics, confirms
+FREE/PLUS/MAX, purchases PLUS, reserves an available deterministic PLUS wash, completes fake
+payment, verifies the active wash session, exercises password reset and both login modes, and
+checks reload persistence. The additive seed provides exactly six canonical acceptance washes:
+two each for FREE, PLUS, and MAX access, without deleting other development data.
 
 ## Common failures
 

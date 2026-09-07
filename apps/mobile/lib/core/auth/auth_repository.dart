@@ -115,6 +115,7 @@ class AuthRepository {
   Future<void> register({
     required String registrationToken,
     required String username,
+    required String email,
     required String password,
     required String firstName,
     required String lastName,
@@ -124,6 +125,7 @@ class AuthRepository {
       data: {
         'registration_token': registrationToken,
         'username': username,
+        'email': email,
         'password': password,
         'first_name': firstName,
         'last_name': lastName,

@@ -3,6 +3,7 @@ import OwnerLayout from '@/layouts/OwnerLayout.vue'
 import DashboardView from '@/views/DashboardView.vue'
 import ClientQrView from '@/views/ClientQrView.vue'
 import LoginView from '@/views/LoginView.vue'
+import LocalAcceptanceView from '@/views/LocalAcceptanceView.vue'
 import ObjectsView from '@/views/ObjectsView.vue'
 import PaymentStatusView from '@/views/PaymentStatusView.vue'
 import PaymentReturnView from '@/views/PaymentReturnView.vue'
@@ -14,6 +15,7 @@ export const router = createRouter({
   routes: [
     { path: '/', redirect: '/owner' },
     { path: '/login', name: 'login', component: LoginView },
+    { path: '/local-acceptance', name: 'local-acceptance', component: LocalAcceptanceView },
     { path: '/q/:token', name: 'client-qr', component: ClientQrView },
     { path: '/payments/return', name: 'payment-return', component: PaymentReturnView },
     {
