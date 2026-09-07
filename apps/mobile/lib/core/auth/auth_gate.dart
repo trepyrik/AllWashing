@@ -676,9 +676,3 @@ String _maskPhone(String value) {
   if (digits.length < 4) return value;
   return '+${digits.substring(0, 3)} •• ••• ${digits.substring(digits.length - 4)}';
 }
-
-String _maskEmail(String value) {
-  final parts = value.split('@');
-  if (parts.length != 2 || parts.first.isEmpty) return value;
-  return '${parts.first.substring(0, 1)}•••@${parts.last}';
-}

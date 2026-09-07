@@ -199,7 +199,7 @@ foreach ($origin in @("http://localhost:9191", "http://127.0.0.1:9191")) {
 }
 Write-Pass "Development CORS is origin-specific"
 
-Write-Check "Human-usable fake phone/email challenge lifecycle"
+Write-Check "Human-usable fake phone challenge lifecycle"
 $phone = "+37529$((Get-Random -Minimum 2000000 -Maximum 9999999))"
 $phoneRequest = Invoke-JsonPost `
     "http://127.0.0.1:8000/api/v1/auth/registration/phone/request-code" `
@@ -212,24 +212,8 @@ $phoneProof = Invoke-JsonPost `
     @{ phone = $phone; code = $phoneDiagnostic.code }
 Assert-ChallengeUnavailable $phoneRequest.challenge_id
 
-$email = "local-$([guid]::NewGuid().ToString('N'))@example.com"
-$emailRequest = Invoke-JsonPost `
-    "http://127.0.0.1:8000/api/v1/auth/registration/email/request-verification" `
-    @{ registration_token = $phoneProof.registration_token; email = $email }
-$emailDiagnostic = Invoke-RestMethod `
-    -Uri "http://127.0.0.1:8000/api/v1/dev/auth/challenges/$($emailRequest.challenge_id)" `
-    -TimeoutSec 10
-$null = Invoke-JsonPost `
-    "http://127.0.0.1:8000/api/v1/auth/registration/email/verify" `
-    @{
-        registration_token = $phoneProof.registration_token
-        challenge_id = $emailRequest.challenge_id
-        code = $emailDiagnostic.code
-    }
-Assert-ChallengeUnavailable $emailRequest.challenge_id
 $phoneDiagnostic = $null
-$emailDiagnostic = $null
-Write-Pass "Fake codes can be retrieved per challenge and cannot be replayed"
+Write-Pass "Fake phone code can be retrieved per challenge and cannot be replayed"
 
 Write-Check "Current Flutter Web static assets and compiled API base"
 if ($customerIndex.Content -notmatch "flutter_bootstrap.js") {
@@ -327,9 +311,8 @@ Write-Host "Manual registration:"
 Write-Host "1. Open Customer and click Register."
 Write-Host "2. Enter a new Belarus phone and account details."
 Write-Host "3. Request phone verification and use the displayed DEV code."
-Write-Host "4. Use the displayed DEV email code."
-Write-Host "5. Finish registration and confirm the FREE plan."
-Write-Host "6. Open Map, reserve a station, and use the fake card checkout."
+Write-Host "4. Finish registration and confirm the FREE plan."
+Write-Host "5. Open Map, reserve a station, and use the fake card checkout."
 Write-Host ""
 Write-Host "READY FOR MANUAL ACCEPTANCE" -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Green

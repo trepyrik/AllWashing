@@ -439,7 +439,10 @@ try {
       name: 'Обновить статус',
       exact: true,
     });
-    if (await refresh.count() && await refresh.isEnabled()) {
+    if (
+      (await refresh.count()) &&
+      (await refresh.isEnabled({ timeout: 1000 }).catch(() => false))
+    ) {
       await refresh.click({ timeout: 2000 }).catch(() => {});
     }
     await page.waitForTimeout(1000);
@@ -597,7 +600,10 @@ try {
       name: 'Обновить статус',
       exact: true,
     });
-    if (await refresh.count() && await refresh.isEnabled()) {
+    if (
+      (await refresh.count()) &&
+      (await refresh.isEnabled({ timeout: 1000 }).catch(() => false))
+    ) {
       await refresh.click({ timeout: 2000 }).catch(() => {});
     }
     await page.waitForTimeout(1000);
