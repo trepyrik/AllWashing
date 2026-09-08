@@ -13,6 +13,7 @@ from app.modules.car_washes.models import (
     Company,
     CompanyStatus,
     StationQrCode,
+    StationStatus,
     TariffPlan,
     TariffRate,
     TariffVersion,
@@ -78,11 +79,40 @@ async def add_wash(session, company: Company, spec) -> CarWash:
     name, address, latitude, longitude, _ = spec
     existing = await session.scalar(select(CarWash).where(CarWash.name == name))
     if existing is not None:
+        stations = (
+            await session.scalars(
+                select(WashStation)
+                .where(WashStation.car_wash_id == existing.id)
+                .order_by(WashStation.number)
+            )
+        ).all()
         await session.execute(
             update(WashStation)
             .where(WashStation.car_wash_id == existing.id)
             .values(supports_add_credit=True)
         )
+        if not any(station.status == StationStatus.AVAILABLE for station in stations):
+            tariff_version_id = await session.scalar(
+                select(TariffVersion.id)
+                .join(TariffPlan, TariffPlan.id == TariffVersion.tariff_plan_id)
+                .where(
+                    TariffPlan.car_wash_id == existing.id,
+                    TariffVersion.status == TariffVersionStatus.PUBLISHED,
+                )
+                .order_by(TariffVersion.version.desc())
+            )
+            if tariff_version_id is not None:
+                station = WashStation(
+                    car_wash_id=existing.id,
+                    number=max((item.number for item in stations), default=0) + 1,
+                    name=f"РџРѕСЃС‚ {max((item.number for item in stations), default=0) + 1}",
+                    status=StationStatus.AVAILABLE,
+                    supports_add_credit=True,
+                    active_tariff_version_id=tariff_version_id,
+                )
+                session.add(station)
+                await session.flush()
+                session.add(StationQrCode(station_id=station.id))
         return existing
     wash = CarWash(
         company=company,
