@@ -5,6 +5,7 @@ import 'package:all_washing_mobile/features/map/domain/map_services.dart';
 import 'package:all_washing_mobile/features/map/presentation/map_screen.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -68,9 +69,14 @@ class FakeCarWashRepository extends CarWashRepository {
 
   final List<CarWash> washes;
   double? lastLatitude;
+  double? lastSouth;
+  double? lastNorth;
   String? lastSort;
   String? lastAccess;
   String? lastPlan;
+  int mapCalls = 0;
+  Duration firstMapDelay = Duration.zero;
+  List<List<CarWash>> mapResponses = const [];
 
   @override
   Future<List<CarWash>> nearby({
@@ -87,6 +93,38 @@ class FakeCarWashRepository extends CarWashRepository {
     lastAccess = access;
     lastPlan = plan;
     return washes;
+  }
+
+  @override
+  Future<MapWashesResult> mapWashes({
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+    String source = 'all',
+    String access = 'all',
+    String sort = 'recommended',
+    String? plan,
+    bool availableOnly = false,
+    double? zoom,
+  }) async {
+    lastSouth = south;
+    lastNorth = north;
+    lastSort = sort;
+    lastAccess = access;
+    lastPlan = plan;
+    final call = mapCalls;
+    mapCalls += 1;
+    if (call == 0 && firstMapDelay > Duration.zero) {
+      await Future<void>.delayed(firstMapDelay);
+    }
+    final responseWashes =
+        call < mapResponses.length ? mapResponses[call] : washes;
+    return MapWashesResult(
+      items: responseWashes,
+      count: responseWashes.length,
+      truncated: false,
+    );
   }
 }
 
@@ -168,9 +206,7 @@ void main() {
     expect(find.byType(MapScreen), findsOneWidget);
   });
 
-  testWidgets('location granted reloads nearby washes with coordinates', (
-    tester,
-  ) async {
+  testWidgets('location granted reloads the visible viewport', (tester) async {
     final repository = FakeCarWashRepository();
     await tester.pumpWidget(
       app(
@@ -181,8 +217,35 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.tap(find.byTooltip('Моё местоположение'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(repository.lastLatitude, 53.9);
+    expect(repository.lastSouth, lessThan(53.9));
+    expect(repository.lastNorth, greaterThan(53.9));
     expect(find.byIcon(Icons.my_location_rounded), findsNWidgets(2));
+  });
+
+  testWidgets('rapid viewport changes keep the latest marker set', (
+    tester,
+  ) async {
+    final first =
+        FakeCarWashRepository(washes: const [wash])
+          ..firstMapDelay = const Duration(milliseconds: 800)
+          ..mapResponses = const [
+            [wash],
+            [catalogWash],
+            [catalogWash],
+          ];
+    await tester.pumpWidget(
+      app(
+        location: const LocationResult.failure(LocationFailure.denied),
+        repository: first,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.drag(find.byType(FlutterMap), const Offset(140, 0));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(first.mapCalls, greaterThanOrEqualTo(2));
+    expect(find.byIcon(Icons.local_car_wash_rounded), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byIcon(Icons.local_car_wash_rounded), findsOneWidget);
   });
 
   testWidgets('marker selection requests real route geometry', (tester) async {

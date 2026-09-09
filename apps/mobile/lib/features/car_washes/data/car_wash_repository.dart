@@ -3,6 +3,29 @@ import 'package:all_washing_mobile/features/car_washes/domain/car_wash_models.da
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+class MapWashesResult {
+  const MapWashesResult({
+    required this.items,
+    required this.count,
+    required this.truncated,
+  });
+
+  factory MapWashesResult.fromJson(Map<String, dynamic> json) {
+    return MapWashesResult(
+      items:
+          (json['items'] as List<dynamic>? ?? const [])
+              .map((item) => CarWash.fromJson(item as Map<String, dynamic>))
+              .toList(),
+      count: (json['count'] as num?)?.toInt() ?? 0,
+      truncated: json['truncated'] as bool? ?? false,
+    );
+  }
+
+  final List<CarWash> items;
+  final int count;
+  final bool truncated;
+}
+
 class CarWashRepository {
   const CarWashRepository(this._dio);
 
@@ -40,6 +63,36 @@ class CarWashRepository {
       '/api/v1/car-washes/$id',
     );
     return CarWash.fromJson(response.data!);
+  }
+
+  Future<MapWashesResult> mapWashes({
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+    String source = 'all',
+    String access = 'all',
+    String sort = 'recommended',
+    String? plan,
+    bool availableOnly = false,
+    double? zoom,
+  }) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/car-washes/map',
+      queryParameters: <String, dynamic>{
+        'south': south,
+        'west': west,
+        'north': north,
+        'east': east,
+        'source': source,
+        'access': access,
+        'sort': sort,
+        'available_only': availableOnly,
+        if (plan != null) 'plan': plan,
+        if (zoom != null) 'zoom': zoom,
+      },
+    );
+    return MapWashesResult.fromJson(response.data!);
   }
 
   Future<QrDetails> resolveQr(String token) async {

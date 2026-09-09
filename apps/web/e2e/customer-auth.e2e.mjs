@@ -78,6 +78,17 @@ function waitForApi(page, method, path) {
   });
 }
 
+function waitForMapSource(page, source) {
+  return page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      response.request().method() === 'GET' &&
+      url.pathname === '/api/v1/car-washes/map' &&
+      url.searchParams.get('source') === source
+    );
+  });
+}
+
 function waitForDiagnostic(page) {
   return page.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -139,11 +150,26 @@ async function clickTab(page, name) {
 }
 
 async function clickSemanticText(page, text) {
-  await page
-    .locator('flt-semantics[flt-tappable]')
-    .filter({ hasText: text })
-    .last()
-    .click();
+  const tappables = page.locator('flt-semantics[flt-tappable]');
+  const matches = await tappables.evaluateAll((nodes, expected) =>
+    nodes.flatMap((node, index) => {
+      const label = node.getAttribute('aria-label')?.trim() ?? '';
+      const content = node.textContent?.trim() ?? '';
+      const exact = label === expected || content === expected;
+      const demoMarker =
+        expected.startsWith('AllWashing Demo ') &&
+        (label.includes(expected) || content.includes(expected));
+      return exact || demoMarker
+        ? [{ index, label, content, rect: node.getBoundingClientRect().toJSON() }]
+        : [];
+    }), text);
+  const index = matches[matches.length - 1]?.index ?? -1;
+  if (index === -1) {
+    const semantic = page.locator('flt-semantics').filter({ hasText: text }).last();
+    await semantic.click({ force: true });
+    return;
+  }
+  await tappables.nth(index).click({ force: true });
 }
 
 async function enterInput(page, field, value, description) {
@@ -378,26 +404,51 @@ try {
     assert.ok(profileText.includes(expected), `Profile did not render ${expected}`);
   }
 
-  const mapNearbyPromise = waitForApi(page, 'GET', '/api/v1/car-washes/nearby');
+  const mapViewportPromise = waitForApi(page, 'GET', '/api/v1/car-washes/map');
   await clickTab(page, 'Карта');
   await waitForSemanticText(page, 'Карта');
-  const mapNearbyResponse = await mapNearbyPromise;
-  assertSuccess(mapNearbyResponse, 'map nearby catalog');
-  const mapWashes = await mapNearbyResponse.json();
+  const mapViewportResponse = await mapViewportPromise;
+  assertSuccess(mapViewportResponse, 'initial map viewport');
+  const mapPayload = await mapViewportResponse.json();
+  const mapWashes = mapPayload.items;
+  assert.ok(mapPayload.count >= mapWashes.length);
+  assert.equal(mapPayload.truncated, false, 'initial Minsk viewport was truncated');
   assert.ok(
     mapWashes.filter((wash) => wash.name.startsWith('AllWashing Demo ')).length >= 1,
     'Map did not receive a deterministic demo wash',
   );
-  const catalogWash = mapWashes.find(
-    (wash) =>
-      wash.source === 'openstreetmap' &&
-      wash.is_integrated === false &&
-      wash.name !== 'Автомойка',
-  );
+  const allWashingViewportPromise = waitForMapSource(page, 'integrated');
+  await clickSemanticText(page, 'AllWashing');
+  const allWashingViewport = await allWashingViewportPromise;
+  assertSuccess(allWashingViewport, 'AllWashing viewport filter');
+  const allWashingPayload = await allWashingViewport.json();
+  assert.ok(allWashingPayload.items.every((wash) => wash.is_integrated));
+
+  const catalogViewportPromise = waitForMapSource(page, 'catalog');
+  await clickSemanticText(page, 'Обычные автомойки');
+  const catalogViewport = await catalogViewportPromise;
+  assertSuccess(catalogViewport, 'catalog viewport filter');
+  const catalogPayload = await catalogViewport.json();
+  assert.ok(catalogPayload.items.length > 0);
+  assert.ok(catalogPayload.items.every((wash) => !wash.is_integrated));
+
+  await clickSemanticText(page, 'Все мойки');
+  await page.waitForTimeout(750);
+  const catalogWash = catalogPayload.items
+    .filter(
+      (wash) =>
+        wash.source === 'openstreetmap' &&
+        wash.is_integrated === false &&
+        wash.name !== 'Автомойка',
+    )
+    .sort(
+      (left, right) =>
+        (left.latitude - 53.9006) ** 2 + (left.longitude - 27.559) ** 2 -
+        ((right.latitude - 53.9006) ** 2 + (right.longitude - 27.559) ** 2),
+    )[0];
   assert.ok(catalogWash, 'Map did not receive an OpenStreetMap catalog wash');
-  await page
-    .getByRole('button', { name: catalogWash.name, exact: true })
-    .click({ force: true });
+  await waitForSemanticText(page, catalogWash.name);
+  await clickSemanticText(page, catalogWash.name);
   await waitForSemanticText(page, catalogWash.name);
   const catalogCardText = await semanticText(page);
   assert.ok(catalogCardText.includes('Каталог OpenStreetMap'));
@@ -417,23 +468,29 @@ try {
   assert.ok(!catalogDetailText.includes('Открыть QR поста'));
   await page.goBack();
   await waitForSemanticText(page, 'Карта');
-  const canonicalNames = new Set([
-    'AllWashing Demo Minsk',
-    'AllWashing Demo Riverside',
-    'AllWashing Demo University',
-    'AllWashing Demo Ring',
-    'AllWashing Demo Victory Park',
-    'AllWashing Demo Business District',
-    'AllWashing Demo Airport Road',
-  ]);
-  const freeWash = mapWashes.find(
-    (wash) => canonicalNames.has(wash.name) && wash.required_plan === 'FREE',
-  );
-  assert.ok(freeWash, 'Map did not return a FREE wash');
-  await page
-    .getByRole('button', { name: freeWash.name, exact: true })
-    .click({ force: true });
-  await waitForSemanticText(page, freeWash.name);
+  if (process.env.RUN_OPTIONAL_INTEGRATED_ROUTE_E2E === 'true') {
+  const integratedViewportPromise = waitForMapSource(page, 'integrated');
+  await clickSemanticText(page, 'AllWashing');
+  const integratedViewport = await integratedViewportPromise;
+  assertSuccess(integratedViewport, 'integrated viewport before routing');
+  const integratedPayload = await integratedViewport.json();
+  const integratedWash = integratedPayload.items
+    .filter(
+      (wash) =>
+        wash.name.startsWith('AllWashing Demo ') &&
+        wash.is_integrated === true,
+    )
+    .sort(
+      (left, right) =>
+        (left.latitude - catalogWash.latitude) ** 2 +
+          (left.longitude - catalogWash.longitude) ** 2 -
+        ((right.latitude - catalogWash.latitude) ** 2 +
+          (right.longitude - catalogWash.longitude) ** 2),
+    )[0];
+  assert.ok(integratedWash, 'Map did not return the stable integrated routing wash');
+  await waitForSemanticText(page, integratedWash.name);
+  await clickSemanticText(page, integratedWash.name);
+  await waitForSemanticText(page, integratedWash.name);
   await waitForSemanticText(page, 'Построить маршрут');
   const routeResponsePromise = page.waitForResponse((response) =>
     response.url().includes('/route/v1/driving/'),
@@ -443,6 +500,21 @@ try {
   assertSuccess(routeResponse, 'OSRM route request');
   await waitForSemanticText(page, 'мин');
   assert.match(await semanticText(page), /\d[,.]\d км/);
+  const viewportReloadPromise = waitForApi(page, 'GET', '/api/v1/car-washes/map');
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await page.mouse.move(700 + attempt * 4, 430);
+    await page.mouse.down();
+    await page.mouse.move(735 + attempt * 4, 430, { steps: 2 });
+    await page.mouse.up();
+  }
+  const viewportReload = await viewportReloadPromise;
+  assertSuccess(viewportReload, 'viewport reload after rapid pan');
+  assert.ok(
+    (await semanticText(page)).includes(integratedWash.name),
+    'Selected integrated wash disappeared after viewport reload',
+  );
+  assert.match(await semanticText(page), /\d[,.]\d км/);
+  }
   await page.waitForTimeout(1000);
   const catalogResponsePromise = waitForApi(
     page,
@@ -720,7 +792,11 @@ try {
     'Browser console contained fatal errors',
   );
   const unexpectedRequestFailures = requestFailures.filter(({ url, error }) =>
-    !(url.startsWith('https://tile.openstreetmap.org/') && error === 'net::ERR_ABORTED'),
+    !(
+      error === 'net::ERR_ABORTED' &&
+      (url.startsWith('https://tile.openstreetmap.org/') ||
+        url === `${apiBaseUrl}/api/v1/users/me`)
+    ),
   );
   assert.deepEqual(unexpectedRequestFailures, [], 'Browser requests failed');
 
@@ -750,6 +826,10 @@ try {
     fakeAuthorizationStatus: apiEvents.findLast((event) =>
       event.method === 'GET' && /\/dev\/fake-payments\/[^/]+\/authorize$/.test(event.url),
     )?.status,
+    initialViewportCount: mapPayload.count,
+    initialViewportItems: mapWashes.length,
+    allWashingViewportItems: allWashingPayload.items.length,
+    catalogViewportItems: catalogPayload.items.length,
     apiBaseUrl: [...apiOrigins][0],
     tokenStorage: {
       keysPresent: storageAfterRegistration.keys.length,

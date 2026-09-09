@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:all_washing_mobile/core/theme/app_theme.dart';
 import 'package:all_washing_mobile/features/car_washes/data/car_wash_repository.dart';
 import 'package:all_washing_mobile/features/car_washes/domain/car_wash_models.dart';
@@ -31,8 +33,16 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   String _access = 'all';
   String _source = 'all';
   String? _plan;
-  int _radius = 30000;
   String? _error;
+  Timer? _viewportDebounce;
+  int _viewportGeneration = 0;
+  bool _mapReady = false;
+
+  @override
+  void dispose() {
+    _viewportDebounce?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -41,31 +51,117 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   }
 
   Future<void> _initialize() async {
-    final located = await _locate();
-    if (mounted && !located) await _load();
+    await _locate();
+    if (mounted && _mapReady) _scheduleViewportLoad(immediate: true);
   }
 
-  Future<void> _load() async {
+  void _onMapReady() {
+    _mapReady = true;
+    if (_position != null) _controller.move(_position!, 13);
+    _scheduleViewportLoad(immediate: true);
+  }
+
+  void _onPositionChanged(MapCamera camera, bool hasGesture) {
+    if (_mapReady) _scheduleViewportLoad(camera: camera);
+  }
+
+  List<_WashMarkerGroup> get _markerGroups {
+    final grouped = <String, List<CarWash>>{};
+    for (final wash in _washes) {
+      final key =
+          '${wash.latitude.toStringAsFixed(5)}:${wash.longitude.toStringAsFixed(5)}';
+      grouped.putIfAbsent(key, () => <CarWash>[]).add(wash);
+    }
+    return [
+      for (final washes in grouped.values)
+        _WashMarkerGroup(
+          point: LatLng(washes.first.latitude, washes.first.longitude),
+          washes: washes,
+        ),
+    ];
+  }
+
+  void _zoomToMarkerGroup(_WashMarkerGroup group) {
+    final nextZoom = (_controller.camera.zoom + 2).clamp(0, 18).toDouble();
+    _controller.move(group.point, nextZoom);
+  }
+
+  LatLngBounds _paddedBounds(LatLngBounds bounds) {
+    final latPadding = (bounds.north - bounds.south).abs() * 0.15;
+    final lonPadding = (bounds.east - bounds.west).abs() * 0.15;
+    return LatLngBounds(
+      LatLng(
+        (bounds.south - latPadding).clamp(-90, 90),
+        (bounds.west - lonPadding).clamp(-180, 180),
+      ),
+      LatLng(
+        (bounds.north + latPadding).clamp(-90, 90),
+        (bounds.east + lonPadding).clamp(-180, 180),
+      ),
+    );
+  }
+
+  void _scheduleViewportLoad({MapCamera? camera, bool immediate = false}) {
+    if (!_mapReady) return;
+    final bounds = _paddedBounds(
+      camera?.visibleBounds ?? _controller.camera.visibleBounds,
+    );
+    _viewportDebounce?.cancel();
+    if (immediate) {
+      unawaited(_loadViewport(bounds));
+      return;
+    }
+    _viewportDebounce = Timer(
+      const Duration(milliseconds: 450),
+      () => unawaited(_loadViewport(bounds)),
+    );
+  }
+
+  Future<void> _loadViewport(LatLngBounds bounds) async {
+    if (!mounted) return;
+    final generation = ++_viewportGeneration;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      _washes = await ref
+      final result = await ref
           .read(carWashRepositoryProvider)
-          .nearby(
-            latitude: _position?.latitude,
-            longitude: _position?.longitude,
-            radiusMeters: _radius,
-            sort: _sort,
-            access: _access,
+          .mapWashes(
+            south: bounds.south,
+            west: bounds.west,
+            north: bounds.north,
+            east: bounds.east,
             source: _source,
+            access: _access,
+            sort: _sort,
             plan: _plan,
+            zoom: _controller.camera.zoom,
           );
+      if (!mounted || generation != _viewportGeneration) return;
+      final selectedId = _selected?.id;
+      _washes = result.items;
+      if (selectedId != null) {
+        CarWash? retained;
+        for (final wash in _washes) {
+          if (wash.id == selectedId) {
+            retained = wash;
+            break;
+          }
+        }
+        _selected = retained;
+      }
+      if (result.truncated) {
+        _error = 'Слишком плотный участок карты: приблизьте масштаб.';
+      }
     } catch (_) {
-      _error = 'Не удалось загрузить мойки. Проверьте подключение к backend.';
+      if (mounted && generation == _viewportGeneration) {
+        _error = 'Не удалось загрузить мойки. Проверьте подключение к backend.';
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _viewportGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -75,11 +171,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     setState(() {
       _position = result.position;
       _locationFailure = result.failure;
-      _route = null;
     });
     if (result.position != null) {
       _controller.move(result.position!, 13);
-      await _load();
     }
     return result.position != null;
   }
@@ -164,7 +258,12 @@ class _MapScreenState extends ConsumerState<MapScreen> {
         children: [
           FlutterMap(
             mapController: _controller,
-            options: MapOptions(initialCenter: _fallback, initialZoom: 12),
+            options: MapOptions(
+              initialCenter: _fallback,
+              initialZoom: 12,
+              onMapReady: _onMapReady,
+              onPositionChanged: _onPositionChanged,
+            ),
             children: [
               TileLayer(
                 urlTemplate: provider.tileUrl,
@@ -193,24 +292,31 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                         size: 30,
                       ),
                     ),
-                  for (final wash in _washes)
+                  for (final group in _markerGroups)
                     Marker(
-                      point: LatLng(wash.latitude, wash.longitude),
-                      width: _selected?.id == wash.id ? 62 : 52,
-                      height: _selected?.id == wash.id ? 62 : 52,
+                      point: group.point,
+                      width: group.hasMultiple ? 62 : 52,
+                      height: group.hasMultiple ? 62 : 52,
                       child: Semantics(
                         button: true,
-                        label: wash.name,
+                        label: group.label,
                         child: GestureDetector(
                           onTap:
-                              () => setState(() {
-                                _selected = wash;
-                                _route = null;
-                              }),
-                          child: _washMarker(
-                            wash,
-                            selected: _selected?.id == wash.id,
-                          ),
+                              () =>
+                                  group.hasMultiple
+                                      ? _zoomToMarkerGroup(group)
+                                      : setState(() {
+                                        _selected = group.washes.single;
+                                        _route = null;
+                                      }),
+                          child:
+                              group.hasMultiple
+                                  ? _clusterMarker(group.washes.length)
+                                  : _washMarker(
+                                    group.washes.single,
+                                    selected:
+                                        _selected?.id == group.washes.single.id,
+                                  ),
                         ),
                       ),
                     ),
@@ -230,16 +336,14 @@ class _MapScreenState extends ConsumerState<MapScreen> {
               access: _access,
               source: _source,
               plan: _plan,
-              radius: _radius,
-              onChanged: (sort, access, source, plan, radius) {
+              onChanged: (sort, access, source, plan) {
                 setState(() {
                   _sort = sort;
                   _access = access;
                   _source = source;
                   _plan = plan;
-                  _radius = radius;
                 });
-                _load();
+                _scheduleViewportLoad(immediate: true);
               },
             ),
           ),
@@ -402,6 +506,35 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       ],
     );
   }
+
+  Widget _clusterMarker(int count) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: AppColors.primary,
+      shape: BoxShape.circle,
+      border: Border.all(color: Colors.white, width: 2),
+    ),
+    child: Center(
+      child: Text(
+        '$count',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    ),
+  );
+}
+
+class _WashMarkerGroup {
+  const _WashMarkerGroup({required this.point, required this.washes});
+
+  final LatLng point;
+  final List<CarWash> washes;
+
+  bool get hasMultiple => washes.length > 1;
+  String get label =>
+      hasMultiple ? '${washes.length} моек' : washes.single.name;
 }
 
 class _FilterBar extends StatelessWidget {
@@ -410,15 +543,13 @@ class _FilterBar extends StatelessWidget {
     required this.access,
     required this.source,
     required this.plan,
-    required this.radius,
     required this.onChanged,
   });
   final String sort;
   final String access;
   final String source;
   final String? plan;
-  final int radius;
-  final void Function(String, String, String, String?, int) onChanged;
+  final void Function(String, String, String, String?) onChanged;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -441,38 +572,31 @@ class _FilterBar extends StatelessWidget {
               DropdownMenuItem(value: 'access', child: Text('По доступности')),
               DropdownMenuItem(value: 'price', child: Text('Цена')),
             ],
-            onChanged:
-                (value) => onChanged(value!, access, source, plan, radius),
+            onChanged: (value) => onChanged(value!, access, source, plan),
           ),
           const SizedBox(width: 10),
           FilterChip(
             label: const Text('В моём плане'),
             selected: access == 'mine',
             onSelected:
-                (selected) => onChanged(
-                  sort,
-                  selected ? 'mine' : 'all',
-                  source,
-                  plan,
-                  radius,
-                ),
+                (selected) =>
+                    onChanged(sort, selected ? 'mine' : 'all', source, plan),
           ),
           const SizedBox(width: 6),
           FilterChip(
             label: const Text('Все мойки'),
             selected: source == 'all',
-            onSelected: (_) => onChanged(sort, access, 'all', plan, radius),
+            onSelected: (_) => onChanged(sort, access, 'all', plan),
           ),
           FilterChip(
             label: const Text('AllWashing'),
             selected: source == 'integrated',
-            onSelected:
-                (_) => onChanged(sort, access, 'integrated', plan, radius),
+            onSelected: (_) => onChanged(sort, access, 'integrated', plan),
           ),
           FilterChip(
             label: const Text('Обычные автомойки'),
             selected: source == 'catalog',
-            onSelected: (_) => onChanged(sort, access, 'catalog', plan, radius),
+            onSelected: (_) => onChanged(sort, access, 'catalog', plan),
           ),
           const SizedBox(width: 6),
           DropdownButton<String?>(
@@ -485,20 +609,7 @@ class _FilterBar extends StatelessWidget {
               DropdownMenuItem(value: 'PLUS', child: Text('PLUS')),
               DropdownMenuItem(value: 'MAX', child: Text('MAX')),
             ],
-            onChanged:
-                (value) => onChanged(sort, access, source, value, radius),
-          ),
-          const SizedBox(width: 6),
-          DropdownButton<int>(
-            value: radius,
-            underline: const SizedBox.shrink(),
-            items: const [
-              DropdownMenuItem(value: 5000, child: Text('5 км')),
-              DropdownMenuItem(value: 15000, child: Text('15 км')),
-              DropdownMenuItem(value: 30000, child: Text('30 км')),
-              DropdownMenuItem(value: 100000, child: Text('100 км')),
-            ],
-            onChanged: (value) => onChanged(sort, access, source, plan, value!),
+            onChanged: (value) => onChanged(sort, access, source, value),
           ),
         ],
       ),
