@@ -195,7 +195,10 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Построить маршрут'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('Маршрут не построен'), findsOneWidget);
+    expect(
+      find.text('Не удалось построить маршрут. Попробуйте ещё раз.'),
+      findsOneWidget,
+    );
     expect(find.text('Demo Wash'), findsOneWidget);
   });
 

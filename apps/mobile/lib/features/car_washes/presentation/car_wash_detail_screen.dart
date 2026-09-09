@@ -133,6 +133,22 @@ class _CarWashDetails extends StatelessWidget {
               ),
             const SizedBox(height: 10),
           ],
+          if (carWash.programs.isNotEmpty) ...[
+            const Text(
+              'Программы и тарифы',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            for (final program in carWash.programs)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.water_drop_outlined),
+                title: Text(program.name),
+                subtitle: Text(program.code),
+                trailing: Text(program.priceLabel),
+              ),
+            const SizedBox(height: 10),
+          ],
           Container(
             padding: const EdgeInsets.all(19),
             decoration: BoxDecoration(

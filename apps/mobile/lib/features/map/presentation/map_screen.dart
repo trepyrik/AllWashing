@@ -36,7 +36,12 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    final located = await _locate();
+    if (mounted && !located) await _load();
   }
 
   Future<void> _load() async {
@@ -62,9 +67,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     }
   }
 
-  Future<void> _locate() async {
+  Future<bool> _locate() async {
     final result = await ref.read(locationServiceProvider).currentPosition();
-    if (!mounted) return;
+    if (!mounted) return false;
     setState(() {
       _position = result.position;
       _locationFailure = result.failure;
@@ -74,6 +79,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       _controller.move(result.position!, 13);
       await _load();
     }
+    return result.position != null;
   }
 
   Future<void> _buildRoute() async {
@@ -81,7 +87,16 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     if (wash == null) return;
     if (_position == null) {
       await _locate();
-      if (_position == null) return;
+      if (_position == null) {
+        if (mounted) {
+          setState(
+            () =>
+                _error =
+                    'Разрешите доступ к геопозиции, чтобы построить маршрут.',
+          );
+        }
+        return;
+      }
     }
     setState(() {
       _routing = true;
@@ -97,13 +112,16 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       _route = route;
       _controller.fitCamera(
         CameraFit.bounds(
-          bounds: LatLngBounds.fromPoints(route.points),
+          bounds: LatLngBounds.fromPoints([
+            _position!,
+            LatLng(wash.latitude, wash.longitude),
+            ...route.points,
+          ]),
           padding: const EdgeInsets.all(48),
         ),
       );
     } catch (_) {
-      _error =
-          'Маршрут не построен. Мойки остаются доступны для ручного просмотра.';
+      _error = 'Не удалось построить маршрут. Попробуйте ещё раз.';
     } finally {
       if (mounted) setState(() => _routing = false);
     }
@@ -176,23 +194,21 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                   for (final wash in _washes)
                     Marker(
                       point: LatLng(wash.latitude, wash.longitude),
-                      width: 48,
-                      height: 48,
-                      child: GestureDetector(
-                        onTap:
-                            () => setState(() {
-                              _selected = wash;
-                              _route = null;
-                            }),
-                        child: Icon(
-                          wash.isAccessible
-                              ? Icons.location_on_rounded
-                              : Icons.lock_rounded,
-                          size: 42,
-                          color:
-                              wash.isAccessible
-                                  ? AppColors.primary
-                                  : AppColors.muted,
+                      width: _selected?.id == wash.id ? 62 : 52,
+                      height: _selected?.id == wash.id ? 62 : 52,
+                      child: Semantics(
+                        button: true,
+                        label: wash.name,
+                        child: GestureDetector(
+                          onTap:
+                              () => setState(() {
+                                _selected = wash;
+                                _route = null;
+                              }),
+                          child: _washMarker(
+                            wash,
+                            selected: _selected?.id == wash.id,
+                          ),
                         ),
                       ),
                     ),
@@ -322,6 +338,48 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       ),
     ),
   );
+  Widget _washMarker(CarWash wash, {required bool selected}) {
+    final badge = wash.requiredPlan == 'FREE' ? null : wash.requiredPlan;
+    return Stack(
+      alignment: Alignment.center,
+      clipBehavior: Clip.none,
+      children: [
+        Icon(
+          wash.isAccessible ? Icons.location_on_rounded : Icons.location_on,
+          size: selected ? 48 : 42,
+          color: wash.isAccessible ? AppColors.primary : AppColors.muted,
+        ),
+        if (!wash.isAccessible)
+          const Positioned(
+            top: 3,
+            child: Icon(Icons.lock_rounded, size: 16, color: Colors.white),
+          ),
+        if (badge != null)
+          Positioned(
+            right: -8,
+            top: -4,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: badge == 'MAX' ? Colors.deepPurple : Colors.orange,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.white, width: 1.5),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                child: Text(
+                  badge,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 9,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class _FilterBar extends StatelessWidget {

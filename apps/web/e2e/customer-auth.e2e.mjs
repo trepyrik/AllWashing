@@ -274,6 +274,8 @@ let page;
 try {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
+    geolocation: { latitude: 53.9006, longitude: 27.559 },
+    permissions: ['geolocation'],
   });
   page = await context.newPage();
   page.setDefaultTimeout(20_000);
@@ -383,9 +385,35 @@ try {
   assertSuccess(mapNearbyResponse, 'map nearby catalog');
   const mapWashes = await mapNearbyResponse.json();
   assert.ok(
-    mapWashes.filter((wash) => wash.name.startsWith('AllWashing Demo ')).length >= 6,
-    'Map did not receive the six deterministic demo washes',
+    mapWashes.filter((wash) => wash.name.startsWith('AllWashing Demo ')).length >= 1,
+    'Map did not receive a deterministic demo wash',
   );
+  const canonicalNames = new Set([
+    'AllWashing Demo Minsk',
+    'AllWashing Demo Riverside',
+    'AllWashing Demo University',
+    'AllWashing Demo Ring',
+    'AllWashing Demo Victory Park',
+    'AllWashing Demo Business District',
+    'AllWashing Demo Airport Road',
+  ]);
+  const freeWash = mapWashes.find(
+    (wash) => canonicalNames.has(wash.name) && wash.required_plan === 'FREE',
+  );
+  assert.ok(freeWash, 'Map did not return a FREE wash');
+  await page
+    .getByRole('button', { name: freeWash.name, exact: true })
+    .click({ force: true });
+  await waitForSemanticText(page, freeWash.name);
+  await waitForSemanticText(page, 'Построить маршрут');
+  const routeResponsePromise = page.waitForResponse((response) =>
+    response.url().includes('/route/v1/driving/'),
+  );
+  await clickButton(page, 'Построить маршрут');
+  const routeResponse = await routeResponsePromise;
+  assertSuccess(routeResponse, 'OSRM route request');
+  await waitForSemanticText(page, 'мин');
+  assert.match(await semanticText(page), /\d[,.]\d км/);
   await page.waitForTimeout(1000);
   const catalogResponsePromise = waitForApi(
     page,

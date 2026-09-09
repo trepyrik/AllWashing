@@ -1,4 +1,3 @@
-import 'package:all_washing_mobile/core/api/api_client.dart';
 import 'package:all_washing_mobile/core/config/environment.dart';
 import 'package:all_washing_mobile/features/map/domain/map_services.dart';
 import 'package:dio/dio.dart';
@@ -17,7 +16,7 @@ class OpenStreetMapProvider implements MapProviderConfig {
 }
 
 class OsrmDevelopmentRoutingProvider implements RoutingProvider {
-  const OsrmDevelopmentRoutingProvider(this._dio);
+  OsrmDevelopmentRoutingProvider(this._dio);
   final Dio _dio;
 
   @override
@@ -92,7 +91,15 @@ final mapProviderConfigProvider = Provider<MapProviderConfig>(
   (_) => const OpenStreetMapProvider(),
 );
 final routingProvider = Provider<RoutingProvider>(
-  (ref) => OsrmDevelopmentRoutingProvider(ref.read(apiClientProvider)),
+  (_) => OsrmDevelopmentRoutingProvider(
+    Dio(
+      BaseOptions(
+        headers: const {'Accept': 'application/json'},
+        connectTimeout: const Duration(seconds: 12),
+        receiveTimeout: const Duration(seconds: 20),
+      ),
+    ),
+  ),
 );
 final locationServiceProvider = Provider<LocationService>(
   (_) => const GeolocatorLocationService(),

@@ -11,6 +11,7 @@ from app.core.dependencies import get_optional_current_user
 from app.modules.car_washes.models import (
     CarWash,
     StationQrCode,
+    TariffPlan,
     TariffRate,
     TariffVersion,
     WashStation,
@@ -182,6 +183,27 @@ async def get_car_wash(car_wash_id: UUID, db: Db, user: OptionalUser) -> CarWash
     return CarWashDetailResponse(
         **base.model_dump(),
         stations=[StationResponse.model_validate(item) for item in wash.stations],
+        programs=[
+            TariffRateResponse(
+                program_id=rate.program_id,
+                program_code=rate.program.code,
+                program_name=rate.program.name,
+                price_minor_per_minute=rate.price_minor_per_minute,
+                billing_interval_ms=rate.billing_interval_ms,
+            )
+            for rate in (
+                await db.scalars(
+                    select(TariffRate)
+                    .join(TariffVersion, TariffVersion.id == TariffRate.tariff_version_id)
+                    .join(TariffPlan, TariffPlan.id == TariffVersion.tariff_plan_id)
+                    .where(
+                        TariffPlan.car_wash_id == wash.id,
+                        TariffVersion.status == "PUBLISHED",
+                    )
+                    .options(selectinload(TariffRate.program))
+                )
+            ).all()
+        ],
     )
 
 

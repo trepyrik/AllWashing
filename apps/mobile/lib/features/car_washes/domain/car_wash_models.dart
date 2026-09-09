@@ -14,6 +14,7 @@ class CarWash {
     required this.availableStationsCount,
     required this.stationsCount,
     this.stations = const [],
+    this.programs = const [],
     this.distanceMeters,
   });
 
@@ -38,6 +39,10 @@ class CarWash {
           (json['stations'] as List<dynamic>? ?? const [])
               .map((item) => WashStation.fromJson(item as Map<String, dynamic>))
               .toList(),
+      programs:
+          (json['programs'] as List<dynamic>? ?? const [])
+              .map((item) => WashProgram.fromJson(item as Map<String, dynamic>))
+              .toList(),
     );
   }
 
@@ -56,6 +61,7 @@ class CarWash {
   final int availableStationsCount;
   final int stationsCount;
   final List<WashStation> stations;
+  final List<WashProgram> programs;
 
   String get minimumPriceLabel =>
       '${(minimumPriceMinor / 100).toStringAsFixed(2)} BYN';
@@ -75,6 +81,7 @@ class WashStation {
     required this.status,
     this.name,
     this.activeTariffVersionId,
+    this.supportsAddCredit = false,
   });
 
   factory WashStation.fromJson(Map<String, dynamic> json) {
@@ -84,6 +91,7 @@ class WashStation {
       name: json['name'] as String?,
       status: json['status'] as String,
       activeTariffVersionId: json['active_tariff_version_id'] as String?,
+      supportsAddCredit: json['supports_add_credit'] as bool? ?? false,
     );
   }
 
@@ -92,6 +100,7 @@ class WashStation {
   final String? name;
   final String status;
   final String? activeTariffVersionId;
+  final bool supportsAddCredit;
 
   bool get isAvailable => status == 'AVAILABLE';
 }

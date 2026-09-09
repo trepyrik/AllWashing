@@ -20,6 +20,7 @@ class StationResponse(BaseModel):
     name: str | None
     status: str
     active_tariff_version_id: UUID | None
+    supports_add_credit: bool = False
 
 
 class CarWashResponse(BaseModel):
@@ -42,6 +43,7 @@ class CarWashResponse(BaseModel):
 
 class CarWashDetailResponse(CarWashResponse):
     stations: list[StationResponse] = []
+    programs: list[TariffRateResponse] = []
 
 
 class CompanyCreate(BaseModel):
