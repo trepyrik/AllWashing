@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 import app.db.models  # noqa: F401
 from app.core.config import AppEnvironment, get_settings
@@ -34,9 +34,12 @@ from app.modules.subscriptions.models import (
 from app.modules.users.models import User, UserRole
 
 DEMO_ADMIN_PHONE = "+375291111111"
+DEMO_EXTERNAL_SOURCE = "allwashing-dev"
+DEMO_EXTERNAL_TYPE = "demo"
 
 WASHES = (
     (
+        "riverside",
         "AllWashing Demo Riverside",
         "Демо-набережная, 10",
         53.9072,
@@ -44,14 +47,23 @@ WASHES = (
         SubscriptionPlanCode.FREE,
     ),
     (
+        "university",
         "AllWashing Demo University",
         "Демо-университет, 24",
         53.8932,
         27.5478,
         SubscriptionPlanCode.PLUS,
     ),
-    ("AllWashing Demo Ring", "Демо-кольцевая, 3", 53.9270, 27.6130, SubscriptionPlanCode.MAX),
     (
+        "ring",
+        "AllWashing Demo Ring",
+        "Демо-кольцевая, 3",
+        53.9270,
+        27.6130,
+        SubscriptionPlanCode.MAX,
+    ),
+    (
+        "victory-park",
         "AllWashing Demo Victory Park",
         "Демо-парк, 18",
         53.9218,
@@ -59,6 +71,7 @@ WASHES = (
         SubscriptionPlanCode.FREE,
     ),
     (
+        "business-district",
         "AllWashing Demo Business District",
         "Демо-деловая, 7",
         53.8898,
@@ -66,6 +79,7 @@ WASHES = (
         SubscriptionPlanCode.PLUS,
     ),
     (
+        "airport-road",
         "AllWashing Demo Airport Road",
         "Демо-аэропорт, 42",
         53.9344,
@@ -76,9 +90,25 @@ WASHES = (
 
 
 async def add_wash(session, company: Company, spec) -> CarWash:
-    name, address, latitude, longitude, _ = spec
-    existing = await session.scalar(select(CarWash).where(CarWash.name == name))
+    external_id, name, address, latitude, longitude, _ = spec
+    existing = await session.scalar(
+        select(CarWash).where(
+            or_(
+                CarWash.name == name,
+                (
+                    (CarWash.external_source == DEMO_EXTERNAL_SOURCE)
+                    & (CarWash.external_type == DEMO_EXTERNAL_TYPE)
+                    & (CarWash.external_id == external_id)
+                ),
+            )
+        )
+    )
     if existing is not None:
+        existing.external_source = DEMO_EXTERNAL_SOURCE
+        existing.external_type = DEMO_EXTERNAL_TYPE
+        existing.external_id = external_id
+        existing.is_integrated = True
+        existing.is_active = True
         stations = (
             await session.scalars(
                 select(WashStation)
@@ -123,6 +153,9 @@ async def add_wash(session, company: Company, spec) -> CarWash:
         longitude=longitude,
         is_open_24_7=True,
         minimum_price_minor=500,
+        external_source=DEMO_EXTERNAL_SOURCE,
+        external_type=DEMO_EXTERNAL_TYPE,
+        external_id=external_id,
     )
     stations = [
         WashStation(number=index, name=f"Пост {index}", supports_add_credit=True)
