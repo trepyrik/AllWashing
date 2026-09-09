@@ -54,6 +54,12 @@ class CarWashDetailResponse(CarWashResponse):
     programs: list[TariffRateResponse] = []
 
 
+class CarWashMapResponse(BaseModel):
+    items: list[CarWashResponse]
+    count: int
+    truncated: bool = False
+
+
 class CompanyCreate(BaseModel):
     name: str = Field(min_length=2, max_length=180)
     legal_name: str | None = Field(default=None, max_length=255)

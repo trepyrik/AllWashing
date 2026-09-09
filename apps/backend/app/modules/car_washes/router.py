@@ -1,10 +1,11 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, exists, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.database import SessionFactory, get_db
 from app.core.dependencies import get_optional_current_user
@@ -18,6 +19,7 @@ from app.modules.car_washes.models import (
 )
 from app.modules.car_washes.schemas import (
     CarWashDetailResponse,
+    CarWashMapResponse,
     CarWashResponse,
     QrResolveResponse,
     StationResponse,
@@ -39,6 +41,32 @@ from app.modules.users.models import User
 router = APIRouter(tags=["car-washes"])
 Db = Annotated[AsyncSession, Depends(get_db)]
 OptionalUser = Annotated[User | None, Depends(get_optional_current_user)]
+# Spatial bounds are the primary scalability control. This is only a defensive
+# ceiling for pathological dense viewports and is surfaced as `truncated`.
+MAP_MAX_ITEMS = 5_000
+MINSK_CITY_NAMES = ("минск", "minsk", "мінск")
+
+
+def _active_plan_exists(plan: SubscriptionPlanCode) -> ColumnElement[bool]:
+    return exists(
+        select(SubscriptionPlanCarWash.id)
+        .join(SubscriptionPlan, SubscriptionPlan.id == SubscriptionPlanCarWash.plan_id)
+        .where(
+            SubscriptionPlanCarWash.car_wash_id == CarWash.id,
+            SubscriptionPlan.code == plan,
+            SubscriptionPlan.is_active.is_(True),
+        )
+    )
+
+
+def _required_plan_filter(plan: SubscriptionPlanCode) -> ColumnElement[bool]:
+    free = _active_plan_exists(SubscriptionPlanCode.FREE)
+    plus = _active_plan_exists(SubscriptionPlanCode.PLUS)
+    if plan == SubscriptionPlanCode.FREE:
+        return and_(CarWash.is_integrated.is_(True), free)
+    if plan == SubscriptionPlanCode.PLUS:
+        return and_(CarWash.is_integrated.is_(True), ~free, plus)
+    return and_(CarWash.is_integrated.is_(True), ~free, ~plus)
 
 
 async def _required_plans(
@@ -88,6 +116,128 @@ def _wash_response(
         wash.is_integrated and required and PLAN_LEVEL[current] >= PLAN_LEVEL[required]
     )
     return item
+
+
+@router.get("/car-washes/map", response_model=CarWashMapResponse)
+async def map_washes(
+    db: Db,
+    user: OptionalUser,
+    south: float = Query(ge=-90, le=90),
+    west: float = Query(ge=-180, le=180),
+    north: float = Query(ge=-90, le=90),
+    east: float = Query(ge=-180, le=180),
+    source: Literal["all", "integrated", "catalog"] = "all",
+    access: Literal["all", "mine"] = "all",
+    sort: Literal["recommended", "nearest", "access", "price"] = "recommended",
+    plan: SubscriptionPlanCode | None = None,
+    available_only: bool = False,
+    zoom: float | None = Query(default=None, ge=0, le=24),
+) -> CarWashMapResponse:
+    del zoom  # Reserved for density/clustering policy; authorization never depends on it.
+    if south >= north:
+        raise HTTPException(status_code=422, detail="south must be less than north")
+    if west >= east:
+        raise HTTPException(
+            status_code=422,
+            detail="west must be less than east; antimeridian bounds are not supported",
+        )
+    current = (await get_effective_subscription(db, user.id if user else None)).plan.code
+    envelope = func.ST_MakeEnvelope(west, south, east, north, 4326)
+    location: ColumnElement[Any] = literal_column("car_washes.location")
+    filters: list[ColumnElement[bool]] = [
+        CarWash.is_active.is_(True),
+        func.lower(CarWash.city).in_(MINSK_CITY_NAMES),
+        location.op("&&")(envelope),
+    ]
+    if source == "integrated":
+        filters.append(CarWash.is_integrated.is_(True))
+    elif source == "catalog":
+        filters.append(CarWash.is_integrated.is_(False))
+    if plan is not None:
+        filters.append(_required_plan_filter(plan))
+    if access == "mine":
+        if current == SubscriptionPlanCode.MAX:
+            filters.append(CarWash.is_integrated.is_(True))
+        elif current == SubscriptionPlanCode.PLUS:
+            filters.append(
+                and_(
+                    CarWash.is_integrated.is_(True),
+                    or_(
+                        _active_plan_exists(SubscriptionPlanCode.FREE),
+                        _active_plan_exists(SubscriptionPlanCode.PLUS),
+                    ),
+                )
+            )
+        else:
+            filters.append(
+                and_(
+                    CarWash.is_integrated.is_(True),
+                    _active_plan_exists(SubscriptionPlanCode.FREE),
+                )
+            )
+    if available_only:
+        filters.append(
+            exists(
+                select(WashStation.id).where(
+                    WashStation.car_wash_id == CarWash.id,
+                    WashStation.status == "AVAILABLE",
+                )
+            )
+        )
+
+    total_count = int(await db.scalar(select(func.count(CarWash.id)).where(*filters)) or 0)
+    available_count = func.count(WashStation.id).filter(WashStation.status == "AVAILABLE")
+    station_count = func.count(WashStation.id)
+    if sort == "nearest":
+        center = func.ST_SetSRID(func.ST_MakePoint((west + east) / 2, (south + north) / 2), 4326)
+        ordering = [func.ST_DistanceSphere(location, center), CarWash.name, CarWash.id]
+    elif sort == "access":
+        ordering = [CarWash.is_integrated.desc(), CarWash.name, CarWash.id]
+    elif sort == "price":
+        ordering = [
+            CarWash.minimum_price_minor.is_(None),
+            CarWash.minimum_price_minor,
+            CarWash.name,
+            CarWash.id,
+        ]
+    else:
+        ordering = [
+            CarWash.is_integrated.desc(),
+            available_count.desc(),
+            CarWash.name,
+            CarWash.id,
+        ]
+    rows = (
+        await db.execute(
+            select(
+                CarWash,
+                available_count.label("available_count"),
+                station_count.label("station_count"),
+            )
+            .outerjoin(WashStation, WashStation.car_wash_id == CarWash.id)
+            .where(*filters)
+            .group_by(CarWash.id)
+            .order_by(*ordering)
+            .limit(MAP_MAX_ITEMS + 1)
+        )
+    ).all()
+    truncated = len(rows) > MAP_MAX_ITEMS
+    rows = rows[:MAP_MAX_ITEMS]
+    wash_ids = [row[0].id for row in rows]
+    required_by_wash = await _required_plans(db, wash_ids) if wash_ids else {}
+    items: list[CarWashResponse] = []
+    for wash, available, total in rows:
+        items.append(
+            _wash_response(
+                wash,
+                distance_meters=None,
+                available_count=int(available),
+                station_count=int(total),
+                current=current,
+                required=required_by_wash[wash.id] if wash.is_integrated else None,
+            )
+        )
+    return CarWashMapResponse(items=items, count=total_count, truncated=truncated)
 
 
 @router.get("/car-washes/nearby", response_model=list[CarWashResponse])

@@ -528,6 +528,106 @@ async def test_catalog_only_wash_is_public_and_has_no_entitlement_or_price() -> 
 
 
 @pytest.mark.asyncio
+async def test_map_viewport_returns_minsk_catalog_and_integrated_rows() -> None:
+    async with SessionFactory() as db:
+        integrated = CarWash(
+            name=f"Viewport Integrated {uuid4()}",
+            city="Минск",
+            address="Viewport integrated",
+            latitude=53.95,
+            longitude=27.60,
+            is_integrated=True,
+            minimum_price_minor=700,
+        )
+        catalog_wash = CarWash(
+            name=f"Viewport Catalog {uuid4()}",
+            city="Мінск",
+            address="Viewport catalog",
+            latitude=53.951,
+            longitude=27.601,
+            is_integrated=False,
+            minimum_price_minor=None,
+            external_source="openstreetmap",
+            external_type="node",
+            external_id=str(uuid4()),
+        )
+        inactive = CarWash(
+            name=f"Viewport Inactive {uuid4()}",
+            city="Минск",
+            address="Viewport inactive",
+            latitude=53.952,
+            longitude=27.602,
+            is_integrated=True,
+            is_active=False,
+        )
+        db.add_all([integrated, catalog_wash, inactive])
+        await db.flush()
+        free = await db.scalar(
+            select(SubscriptionPlan).where(SubscriptionPlan.code == SubscriptionPlanCode.FREE)
+        )
+        assert free is not None
+        db.add(SubscriptionPlanCarWash(plan_id=free.id, car_wash_id=integrated.id))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(
+            "/api/v1/car-washes/map",
+            params={
+                "south": 53.94,
+                "west": 27.59,
+                "north": 53.96,
+                "east": 27.62,
+                "source": "all",
+            },
+        )
+        catalog_response = await client.get(
+            "/api/v1/car-washes/map",
+            params={
+                "south": 53.94,
+                "west": 27.59,
+                "north": 53.96,
+                "east": 27.62,
+                "source": "catalog",
+            },
+        )
+        free_response = await client.get(
+            "/api/v1/car-washes/map",
+            params={
+                "south": 53.94,
+                "west": 27.59,
+                "north": 53.96,
+                "east": 27.62,
+                "source": "integrated",
+                "plan": "FREE",
+            },
+        )
+        empty_response = await client.get(
+            "/api/v1/car-washes/map",
+            params={"south": 1, "west": 1, "north": 2, "east": 2},
+        )
+        invalid_response = await client.get(
+            "/api/v1/car-washes/map",
+            params={"south": 54, "west": 27, "north": 53, "east": 28},
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    returned_ids = {item["id"] for item in payload["items"]}
+    assert {str(integrated.id), str(catalog_wash.id)} <= returned_ids
+    assert str(inactive.id) not in returned_ids
+    assert payload["truncated"] is False
+    assert payload["count"] == len(payload["items"])
+    assert catalog_response.status_code == 200
+    assert [item["id"] for item in catalog_response.json()["items"]] == [str(catalog_wash.id)]
+    assert free_response.status_code == 200
+    assert [item["id"] for item in free_response.json()["items"]] == [str(integrated.id)]
+    assert empty_response.status_code == 200
+    assert empty_response.json()["items"] == []
+    assert empty_response.json()["truncated"] is False
+    assert invalid_response.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_recommended_ranking_prioritizes_access_before_distance() -> None:
     near_locked, _, _ = await make_wash(latitude=-21.0, longitude=-21.0)
     farther_free, _, _ = await make_wash(latitude=-21.02, longitude=-21.02)
