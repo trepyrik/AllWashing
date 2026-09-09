@@ -388,6 +388,35 @@ try {
     mapWashes.filter((wash) => wash.name.startsWith('AllWashing Demo ')).length >= 1,
     'Map did not receive a deterministic demo wash',
   );
+  const catalogWash = mapWashes.find(
+    (wash) =>
+      wash.source === 'openstreetmap' &&
+      wash.is_integrated === false &&
+      wash.name !== 'Автомойка',
+  );
+  assert.ok(catalogWash, 'Map did not receive an OpenStreetMap catalog wash');
+  await page
+    .getByRole('button', { name: catalogWash.name, exact: true })
+    .click({ force: true });
+  await waitForSemanticText(page, catalogWash.name);
+  const catalogCardText = await semanticText(page);
+  assert.ok(catalogCardText.includes('Каталог OpenStreetMap'));
+  assert.ok(!catalogCardText.includes('Выбрать пост'));
+  assert.ok(!catalogCardText.includes('Повысить план'));
+  await waitForSemanticText(page, 'Построить маршрут');
+  const catalogRouteResponsePromise = page.waitForResponse((response) =>
+    response.url().includes('/route/v1/driving/'),
+  );
+  await clickButton(page, 'Построить маршрут');
+  const catalogRouteResponse = await catalogRouteResponsePromise;
+  assertSuccess(catalogRouteResponse, 'OSRM route request to catalog wash');
+  await waitForSemanticText(page, 'мин');
+  await clickButton(page, 'Подробнее');
+  await waitForSemanticText(page, 'Каталог OpenStreetMap');
+  const catalogDetailText = await semanticText(page);
+  assert.ok(!catalogDetailText.includes('Открыть QR поста'));
+  await page.goBack();
+  await waitForSemanticText(page, 'Карта');
   const canonicalNames = new Set([
     'AllWashing Demo Minsk',
     'AllWashing Demo Riverside',

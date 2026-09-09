@@ -29,6 +29,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   bool _routing = false;
   String _sort = 'recommended';
   String _access = 'all';
+  String _source = 'all';
   String? _plan;
   int _radius = 30000;
   String? _error;
@@ -58,6 +59,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
             radiusMeters: _radius,
             sort: _sort,
             access: _access,
+            source: _source,
             plan: _plan,
           );
     } catch (_) {
@@ -226,12 +228,14 @@ class _MapScreenState extends ConsumerState<MapScreen> {
             child: _FilterBar(
               sort: _sort,
               access: _access,
+              source: _source,
               plan: _plan,
               radius: _radius,
-              onChanged: (sort, access, plan, radius) {
+              onChanged: (sort, access, source, plan, radius) {
                 setState(() {
                   _sort = sort;
                   _access = access;
+                  _source = source;
                   _plan = plan;
                   _radius = radius;
                 });
@@ -291,17 +295,28 @@ class _MapScreenState extends ConsumerState<MapScreen> {
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
           ),
           Text('${wash.address} · ${wash.distanceLabel}'),
-          Text(
-            '${wash.availableStationsCount}/${wash.stationsCount} постов свободно · от ${wash.minimumPriceLabel}',
-          ),
-          Text(
-            wash.isAccessible
-                ? 'Доступно в плане ${wash.currentPlan}'
-                : 'Требуется ${wash.requiredPlan}',
-            style: TextStyle(
-              color: wash.isAccessible ? AppColors.success : AppColors.muted,
+          if (wash.isCatalogOnly) ...[
+            const Text(
+              'Каталог OpenStreetMap · не подключена к AllWashing',
+              style: TextStyle(color: AppColors.muted),
             ),
-          ),
+            if (wash.openingHours != null)
+              Text('Часы работы: ${wash.openingHours}'),
+            if (wash.phone != null) Text('Телефон: ${wash.phone}'),
+            if (wash.website != null) Text('Сайт: ${wash.website}'),
+          ] else ...[
+            Text(
+              '${wash.availableStationsCount}/${wash.stationsCount} постов свободно · от ${wash.minimumPriceLabel}',
+            ),
+            Text(
+              wash.isAccessible
+                  ? 'Доступно в плане ${wash.currentPlan}'
+                  : 'Требуется ${wash.requiredPlan}',
+              style: TextStyle(
+                color: wash.isAccessible ? AppColors.success : AppColors.muted,
+              ),
+            ),
+          ],
           if (_route != null)
             Text(
               '${(_route!.distanceMeters / 1000).toStringAsFixed(1)} км · ${(_route!.durationSeconds / 60).round()} мин',
@@ -322,12 +337,12 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                 onPressed: _openNavigator,
                 child: const Text('В навигатор'),
               ),
-              if (wash.isAccessible)
+              if (wash.isIntegrated && wash.isAccessible)
                 TextButton(
                   onPressed: () => context.push('/wash/${wash.id}'),
                   child: const Text('Выбрать пост'),
                 )
-              else
+              else if (wash.isIntegrated)
                 TextButton(
                   onPressed: () => context.go('/subscription'),
                   child: const Text('Повысить план'),
@@ -339,6 +354,13 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     ),
   );
   Widget _washMarker(CarWash wash, {required bool selected}) {
+    if (wash.isCatalogOnly) {
+      return Icon(
+        Icons.local_car_wash_rounded,
+        size: selected ? 45 : 39,
+        color: Colors.blueGrey,
+      );
+    }
     final badge = wash.requiredPlan == 'FREE' ? null : wash.requiredPlan;
     return Stack(
       alignment: Alignment.center,
@@ -386,15 +408,17 @@ class _FilterBar extends StatelessWidget {
   const _FilterBar({
     required this.sort,
     required this.access,
+    required this.source,
     required this.plan,
     required this.radius,
     required this.onChanged,
   });
   final String sort;
   final String access;
+  final String source;
   final String? plan;
   final int radius;
-  final void Function(String, String, String?, int) onChanged;
+  final void Function(String, String, String, String?, int) onChanged;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -417,15 +441,38 @@ class _FilterBar extends StatelessWidget {
               DropdownMenuItem(value: 'access', child: Text('По доступности')),
               DropdownMenuItem(value: 'price', child: Text('Цена')),
             ],
-            onChanged: (value) => onChanged(value!, access, plan, radius),
+            onChanged:
+                (value) => onChanged(value!, access, source, plan, radius),
           ),
           const SizedBox(width: 10),
           FilterChip(
             label: const Text('В моём плане'),
             selected: access == 'mine',
             onSelected:
-                (selected) =>
-                    onChanged(sort, selected ? 'mine' : 'all', plan, radius),
+                (selected) => onChanged(
+                  sort,
+                  selected ? 'mine' : 'all',
+                  source,
+                  plan,
+                  radius,
+                ),
+          ),
+          const SizedBox(width: 6),
+          FilterChip(
+            label: const Text('Все мойки'),
+            selected: source == 'all',
+            onSelected: (_) => onChanged(sort, access, 'all', plan, radius),
+          ),
+          FilterChip(
+            label: const Text('AllWashing'),
+            selected: source == 'integrated',
+            onSelected:
+                (_) => onChanged(sort, access, 'integrated', plan, radius),
+          ),
+          FilterChip(
+            label: const Text('Обычные автомойки'),
+            selected: source == 'catalog',
+            onSelected: (_) => onChanged(sort, access, 'catalog', plan, radius),
           ),
           const SizedBox(width: 6),
           DropdownButton<String?>(
@@ -438,7 +485,8 @@ class _FilterBar extends StatelessWidget {
               DropdownMenuItem(value: 'PLUS', child: Text('PLUS')),
               DropdownMenuItem(value: 'MAX', child: Text('MAX')),
             ],
-            onChanged: (value) => onChanged(sort, access, value, radius),
+            onChanged:
+                (value) => onChanged(sort, access, source, value, radius),
           ),
           const SizedBox(width: 6),
           DropdownButton<int>(
@@ -450,7 +498,7 @@ class _FilterBar extends StatelessWidget {
               DropdownMenuItem(value: 30000, child: Text('30 км')),
               DropdownMenuItem(value: 100000, child: Text('100 км')),
             ],
-            onChanged: (value) => onChanged(sort, access, plan, value!),
+            onChanged: (value) => onChanged(sort, access, source, plan, value!),
           ),
         ],
       ),

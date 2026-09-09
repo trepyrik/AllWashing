@@ -14,6 +14,7 @@ class CarWashRepository {
     int radiusMeters = 30000,
     String sort = 'recommended',
     String access = 'all',
+    String source = 'all',
     String? plan,
   }) async {
     final response = await _dio.get<List<dynamic>>(
@@ -24,6 +25,7 @@ class CarWashRepository {
         'radius': radiusMeters,
         'sort': sort,
         'access': access,
+        'source': source,
         if (plan != null) 'plan': plan,
       },
     );

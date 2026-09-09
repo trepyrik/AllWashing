@@ -486,6 +486,48 @@ async def test_nearby_uses_distance_order_and_plan_filter() -> None:
 
 
 @pytest.mark.asyncio
+async def test_catalog_only_wash_is_public_and_has_no_entitlement_or_price() -> None:
+    async with SessionFactory() as db:
+        wash = CarWash(
+            name="OSM Catalog Wash",
+            city="Минск",
+            address="Адрес не указан",
+            latitude=53.91,
+            longitude=27.57,
+            is_integrated=False,
+            minimum_price_minor=None,
+            external_source="openstreetmap",
+            external_type="way",
+            external_id="12345",
+            source_name=None,
+            opening_hours="Mo-Su 08:00-22:00",
+        )
+        db.add(wash)
+        await db.flush()
+        wash.minimum_price_minor = None
+        await db.commit()
+        await db.refresh(wash)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        nearby = await client.get(
+            "/api/v1/car-washes/nearby",
+            params={"lat": 53.91, "lon": 27.57, "radius": 1000, "source": "catalog"},
+        )
+        detail = await client.get(f"/api/v1/car-washes/{wash.id}")
+
+    assert nearby.status_code == 200
+    item = next(item for item in nearby.json() if item["id"] == str(wash.id))
+    assert item["source"] == "openstreetmap"
+    assert item["is_integrated"] is False
+    assert item["required_plan"] is None
+    assert item["is_accessible"] is False
+    assert item["minimum_price_minor"] is None
+    assert detail.status_code == 200
+    assert detail.json()["stations"] == []
+    assert detail.json()["programs"] == []
+
+
+@pytest.mark.asyncio
 async def test_recommended_ranking_prioritizes_access_before_distance() -> None:
     near_locked, _, _ = await make_wash(latitude=-21.0, longitude=-21.0)
     farther_free, _, _ = await make_wash(latitude=-21.02, longitude=-21.02)

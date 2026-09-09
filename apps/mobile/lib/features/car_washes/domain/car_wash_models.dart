@@ -8,7 +8,7 @@ class CarWash {
     required this.longitude,
     required this.isOpen24Hours,
     required this.minimumPriceMinor,
-    required this.requiredPlan,
+    this.requiredPlan,
     required this.currentPlan,
     required this.isAccessible,
     required this.availableStationsCount,
@@ -16,6 +16,14 @@ class CarWash {
     this.stations = const [],
     this.programs = const [],
     this.distanceMeters,
+    this.source = 'allwashing',
+    this.isIntegrated = true,
+    this.openingHours,
+    this.phone,
+    this.website,
+    this.operator,
+    this.brand,
+    this.selfService,
   });
 
   factory CarWash.fromJson(Map<String, dynamic> json) {
@@ -27,14 +35,22 @@ class CarWash {
       latitude: (json['latitude'] as num).toDouble(),
       longitude: (json['longitude'] as num).toDouble(),
       isOpen24Hours: json['is_open_24_7'] as bool? ?? false,
-      minimumPriceMinor: (json['minimum_price_minor'] as num?)?.toInt() ?? 0,
+      minimumPriceMinor: (json['minimum_price_minor'] as num?)?.toInt(),
       distanceMeters: (json['distance_meters'] as num?)?.toInt(),
-      requiredPlan: json['required_plan'] as String? ?? 'MAX',
+      requiredPlan: json['required_plan'] as String?,
       currentPlan: json['current_plan'] as String? ?? 'FREE',
       isAccessible: json['is_accessible'] as bool? ?? false,
       availableStationsCount:
           (json['available_stations_count'] as num?)?.toInt() ?? 0,
       stationsCount: (json['stations_count'] as num?)?.toInt() ?? 0,
+      source: json['source'] as String? ?? 'allwashing',
+      isIntegrated: json['is_integrated'] as bool? ?? true,
+      openingHours: json['opening_hours'] as String?,
+      phone: json['phone'] as String?,
+      website: json['website'] as String?,
+      operator: json['operator'] as String?,
+      brand: json['brand'] as String?,
+      selfService: json['self_service'] as String?,
       stations:
           (json['stations'] as List<dynamic>? ?? const [])
               .map((item) => WashStation.fromJson(item as Map<String, dynamic>))
@@ -53,18 +69,31 @@ class CarWash {
   final double latitude;
   final double longitude;
   final bool isOpen24Hours;
-  final int minimumPriceMinor;
+  final int? minimumPriceMinor;
   final int? distanceMeters;
-  final String requiredPlan;
+  final String? requiredPlan;
   final String currentPlan;
   final bool isAccessible;
   final int availableStationsCount;
   final int stationsCount;
+  final String source;
+  final bool isIntegrated;
+  final String? openingHours;
+  final String? phone;
+  final String? website;
+  final String? operator;
+  final String? brand;
+  final String? selfService;
   final List<WashStation> stations;
   final List<WashProgram> programs;
 
-  String get minimumPriceLabel =>
-      '${(minimumPriceMinor / 100).toStringAsFixed(2)} BYN';
+  String get minimumPriceLabel {
+    final price = minimumPriceMinor;
+    if (price == null) return 'Цена не указана';
+    return '${(price / 100).toStringAsFixed(2)} BYN';
+  }
+
+  bool get isCatalogOnly => !isIntegrated;
 
   String get distanceLabel {
     final distance = distanceMeters;

@@ -3,6 +3,7 @@
 from app.modules.audit.models import AuditLog
 from app.modules.car_washes.models import (
     CarWash,
+    CatalogSyncRun,
     Company,
     CompanyUser,
     StationQrCode,
@@ -34,6 +35,7 @@ from app.modules.wash_sessions.models import WashSession, WashSessionTopUp
 __all__ = [
     "AuditLog",
     "CarWash",
+    "CatalogSyncRun",
     "Company",
     "CompanyUser",
     "EquipmentCommand",

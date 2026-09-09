@@ -68,15 +68,25 @@ def _wash_response(
     available_count: int,
     station_count: int,
     current: SubscriptionPlanCode,
-    required: SubscriptionPlanCode,
+    required: SubscriptionPlanCode | None,
 ) -> CarWashResponse:
     item = CarWashResponse.model_validate(wash)
     item.distance_meters = distance_meters
     item.available_stations_count = available_count
     item.stations_count = station_count
     item.current_plan = current.value
-    item.required_plan = required.value
-    item.is_accessible = PLAN_LEVEL[current] >= PLAN_LEVEL[required]
+    item.required_plan = required.value if required else None
+    item.source = wash.external_source or "allwashing"
+    item.is_integrated = wash.is_integrated
+    item.opening_hours = wash.opening_hours
+    item.phone = wash.phone
+    item.website = wash.website
+    item.operator = wash.operator
+    item.brand = wash.brand
+    item.self_service = wash.self_service
+    item.is_accessible = bool(
+        wash.is_integrated and required and PLAN_LEVEL[current] >= PLAN_LEVEL[required]
+    )
     return item
 
 
@@ -89,6 +99,7 @@ async def nearby(
     radius: int = Query(default=10_000, ge=100, le=100_000),
     sort: Literal["recommended", "nearest", "access", "price"] = "recommended",
     access: Literal["all", "mine"] = "all",
+    source: Literal["all", "integrated", "catalog"] = "all",
     plan: SubscriptionPlanCode | None = None,
 ) -> list[CarWashResponse]:
     if (lat is None) != (lon is None):
@@ -104,17 +115,31 @@ async def nearby(
         .where(CarWash.is_active.is_(True))
         .group_by(CarWash.id)
     )
+    if source == "integrated":
+        query = query.where(CarWash.is_integrated.is_(True))
+    elif source == "catalog":
+        query = query.where(CarWash.is_integrated.is_(False))
     if lat is not None and lon is not None:
         origin = func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326)
         wash_point = func.ST_SetSRID(func.ST_MakePoint(CarWash.longitude, CarWash.latitude), 4326)
         distance = func.ST_DistanceSphere(wash_point, origin)
         query = query.add_columns(distance.label("distance_meters")).where(distance <= radius)
+    catalog_query = query.where(CarWash.is_integrated.is_(False)) if source == "all" else None
     if distance is not None:
         query = query.order_by(distance, CarWash.name, CarWash.id)
+        if catalog_query is not None:
+            catalog_query = catalog_query.order_by(distance, CarWash.name, CarWash.id)
     else:
         query = query.order_by(CarWash.name, CarWash.id)
+        if catalog_query is not None:
+            catalog_query = catalog_query.order_by(CarWash.name, CarWash.id)
     query = query.limit(500)
-    rows = (await db.execute(query)).all()
+    rows = list((await db.execute(query)).all())
+    if catalog_query is not None:
+        catalog_rows = (await db.execute(catalog_query.limit(500))).all()
+        rows_by_id = {row[0].id: row for row in rows}
+        rows_by_id.update({row[0].id: row for row in catalog_rows})
+        rows = list(rows_by_id.values())
     wash_ids = [row[0].id for row in rows]
     required_by_wash = await _required_plans(db, wash_ids) if wash_ids else {}
     current = (await get_effective_subscription(db, user.id if user else None)).plan.code
@@ -122,7 +147,7 @@ async def nearby(
     for row in rows:
         wash, available, total = row[0], int(row[1]), int(row[2])
         distance_value = round(float(row[3])) if distance is not None else None
-        required = required_by_wash[wash.id]
+        required = required_by_wash[wash.id] if wash.is_integrated else None
         item = _wash_response(
             wash,
             distance_meters=distance_value,
@@ -148,7 +173,14 @@ async def nearby(
     elif sort == "access":
         result.sort(key=lambda item: (not item.is_accessible, item.name, str(item.id)))
     elif sort == "price":
-        result.sort(key=lambda item: (item.minimum_price_minor, item.name, str(item.id)))
+        result.sort(
+            key=lambda item: (
+                item.minimum_price_minor is None,
+                item.minimum_price_minor or 0,
+                item.name,
+                str(item.id),
+            )
+        )
     else:
         result.sort(
             key=lambda item: (
@@ -171,7 +203,7 @@ async def get_car_wash(car_wash_id: UUID, db: Db, user: OptionalUser) -> CarWash
     if wash is None or not wash.is_active:
         raise HTTPException(status_code=404, detail="Car wash not found")
     current = (await get_effective_subscription(db, user.id if user else None)).plan.code
-    required = (await _required_plans(db, [wash.id]))[wash.id]
+    required = (await _required_plans(db, [wash.id]))[wash.id] if wash.is_integrated else None
     base = _wash_response(
         wash,
         distance_meters=None,

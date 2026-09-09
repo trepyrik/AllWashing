@@ -32,13 +32,21 @@ class CarWashResponse(BaseModel):
     latitude: float
     longitude: float
     is_open_24_7: bool
-    minimum_price_minor: int
+    minimum_price_minor: int | None
     distance_meters: int | None = None
-    required_plan: str = "MAX"
+    required_plan: str | None = None
     current_plan: str = "FREE"
     is_accessible: bool = False
     available_stations_count: int = 0
     stations_count: int = 0
+    source: str = "allwashing"
+    is_integrated: bool = True
+    opening_hours: str | None = None
+    phone: str | None = None
+    website: str | None = None
+    operator: str | None = None
+    brand: str | None = None
+    self_service: str | None = None
 
 
 class CarWashDetailResponse(CarWashResponse):

@@ -84,31 +84,51 @@ class _CarWashDetails extends StatelessWidget {
                   avatar: Icon(Icons.schedule_rounded, size: 17),
                   label: Text('Работает 24/7'),
                 ),
-              Chip(
-                avatar: const Icon(Icons.payments_outlined, size: 17),
-                label: Text('от ${carWash.minimumPriceLabel}'),
-              ),
+              if (carWash.minimumPriceMinor != null)
+                Chip(
+                  avatar: const Icon(Icons.payments_outlined, size: 17),
+                  label: Text('от ${carWash.minimumPriceLabel}'),
+                ),
             ],
           ),
+          if (carWash.isCatalogOnly) ...[
+            const SizedBox(height: 14),
+            _CatalogMetadata(carWash: carWash),
+          ],
           const SizedBox(height: 25),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color:
-                  carWash.isAccessible
-                      ? const Color(0xFFE7F8EF)
-                      : const Color(0xFFFFF4E5),
-              borderRadius: BorderRadius.circular(16),
+          if (carWash.isCatalogOnly)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0F4F9),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: const Text(
+                'Каталог OpenStreetMap. Эта мойка не подключена к оборудованию и оплате AllWashing.',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color:
+                    carWash.isAccessible
+                        ? const Color(0xFFE7F8EF)
+                        : const Color(0xFFFFF4E5),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Text(
+                carWash.isAccessible
+                    ? 'Доступно в вашем плане ${carWash.currentPlan}'
+                    : 'Эта мойка требует план ${carWash.requiredPlan}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
             ),
-            child: Text(
-              carWash.isAccessible
-                  ? 'Доступно в вашем плане ${carWash.currentPlan}'
-                  : 'Эта мойка требует план ${carWash.requiredPlan}',
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
           const SizedBox(height: 14),
-          if (carWash.isAccessible && carWash.stations.isNotEmpty) ...[
+          if (carWash.isIntegrated &&
+              carWash.isAccessible &&
+              carWash.stations.isNotEmpty) ...[
             const Text(
               'Выберите пост',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
@@ -133,7 +153,7 @@ class _CarWashDetails extends StatelessWidget {
               ),
             const SizedBox(height: 10),
           ],
-          if (carWash.programs.isNotEmpty) ...[
+          if (carWash.isIntegrated && carWash.programs.isNotEmpty) ...[
             const Text(
               'Программы и тарифы',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
@@ -149,30 +169,31 @@ class _CarWashDetails extends StatelessWidget {
               ),
             const SizedBox(height: 10),
           ],
-          Container(
-            padding: const EdgeInsets.all(19),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(21),
-              border: Border.all(color: AppColors.border),
+          if (carWash.isIntegrated)
+            Container(
+              padding: const EdgeInsets.all(19),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(21),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Как начать мойку',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  SizedBox(height: 11),
+                  Text(
+                    'На месте откройте QR-код выбранного поста. Приложение покажет актуальный тариф и доступные программы.',
+                    style: TextStyle(color: AppColors.muted, height: 1.5),
+                  ),
+                ],
+              ),
             ),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Как начать мойку',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                SizedBox(height: 11),
-                Text(
-                  'На месте откройте QR-код выбранного поста. Приложение покажет актуальный тариф и доступные программы.',
-                  style: TextStyle(color: AppColors.muted, height: 1.5),
-                ),
-              ],
-            ),
-          ),
           const SizedBox(height: 22),
-          if (carWash.isAccessible)
+          if (carWash.isIntegrated && carWash.isAccessible)
             FilledButton.icon(
               onPressed: () => context.push('/qr'),
               icon: const Icon(Icons.qr_code_scanner_rounded),
@@ -186,12 +207,14 @@ class _CarWashDetails extends StatelessWidget {
                         ? context.go('/map')
                         : context.go('/subscription'),
             icon: Icon(
-              carWash.isAccessible
+              carWash.isIntegrated && carWash.isAccessible
                   ? Icons.map_outlined
                   : Icons.workspace_premium_outlined,
             ),
             label: Text(
-              carWash.isAccessible ? 'Вернуться на карту' : 'Повысить план',
+              carWash.isCatalogOnly || carWash.isAccessible
+                  ? 'Вернуться на карту'
+                  : 'Повысить план',
             ),
             style: OutlinedButton.styleFrom(
               minimumSize: const Size.fromHeight(51),
@@ -201,4 +224,43 @@ class _CarWashDetails extends StatelessWidget {
       ),
     );
   }
+}
+
+class _CatalogMetadata extends StatelessWidget {
+  const _CatalogMetadata({required this.carWash});
+
+  final CarWash carWash;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text(
+        'Данные каталога',
+        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+      ),
+      const SizedBox(height: 8),
+      if (carWash.openingHours != null)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.schedule_rounded),
+          title: const Text('Часы работы'),
+          subtitle: Text(carWash.openingHours!),
+        ),
+      if (carWash.phone != null)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.phone_outlined),
+          title: const Text('Телефон'),
+          subtitle: Text(carWash.phone!),
+        ),
+      if (carWash.website != null)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.language_rounded),
+          title: const Text('Сайт'),
+          subtitle: Text(carWash.website!),
+        ),
+    ],
+  );
 }

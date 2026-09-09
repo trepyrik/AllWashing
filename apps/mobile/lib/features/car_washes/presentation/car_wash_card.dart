@@ -84,10 +84,11 @@ class CarWashCard extends StatelessWidget {
                       label: '24/7',
                       success: true,
                     ),
-                  _InfoChip(
-                    icon: Icons.payments_outlined,
-                    label: 'от ${carWash.minimumPriceLabel}',
-                  ),
+                  if (carWash.minimumPriceMinor != null)
+                    _InfoChip(
+                      icon: Icons.payments_outlined,
+                      label: 'от ${carWash.minimumPriceLabel}',
+                    ),
                 ],
               ),
             ],

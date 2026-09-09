@@ -43,6 +43,26 @@ const accessibleWash = CarWash(
   distanceMeters: 900,
 );
 
+const catalogWash = CarWash(
+  id: 'catalog-1',
+  name: 'OSM Wash',
+  city: 'Минск',
+  address: 'Catalog street',
+  latitude: 53.93,
+  longitude: 27.59,
+  isOpen24Hours: false,
+  minimumPriceMinor: null,
+  requiredPlan: null,
+  currentPlan: 'FREE',
+  isAccessible: false,
+  availableStationsCount: 0,
+  stationsCount: 0,
+  isIntegrated: false,
+  source: 'openstreetmap',
+  openingHours: 'Mo-Su 08:00-22:00',
+  phone: '+375 29 000 00 00',
+);
+
 class FakeCarWashRepository extends CarWashRepository {
   FakeCarWashRepository({this.washes = const [wash]}) : super(Dio());
 
@@ -59,6 +79,7 @@ class FakeCarWashRepository extends CarWashRepository {
     int radiusMeters = 30000,
     String sort = 'recommended',
     String access = 'all',
+    String source = 'all',
     String? plan,
   }) async {
     lastLatitude = latitude;
@@ -235,6 +256,25 @@ void main() {
     await tester.pump();
     expect(find.text('Доступно в плане PLUS'), findsOneWidget);
     expect(find.text('Выбрать пост'), findsOneWidget);
+    expect(find.text('Повысить план'), findsNothing);
+  });
+
+  testWidgets('catalog wash exposes routing without reservation actions', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      app(
+        location: const LocationResult.failure(LocationFailure.denied),
+        repository: FakeCarWashRepository(washes: const [catalogWash]),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byIcon(Icons.local_car_wash_rounded));
+    await tester.pump();
+    expect(find.textContaining('Каталог OpenStreetMap'), findsOneWidget);
+    expect(find.text('Построить маршрут'), findsOneWidget);
+    expect(find.text('В навигатор'), findsOneWidget);
+    expect(find.text('Выбрать пост'), findsNothing);
     expect(find.text('Повысить план'), findsNothing);
   });
 }

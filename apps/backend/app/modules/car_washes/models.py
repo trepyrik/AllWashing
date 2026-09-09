@@ -1,9 +1,11 @@
 import secrets
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -62,7 +64,15 @@ class CompanyUser(Base):
 
 class CarWash(Base):
     __tablename__ = "car_washes"
-    __table_args__ = (UniqueConstraint("company_id", "id", name="uq_car_wash_company_id"),)
+    __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_car_wash_company_id"),
+        UniqueConstraint(
+            "external_source",
+            "external_type",
+            "external_id",
+            name="uq_car_wash_external_identity",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     company_id: Mapped[UUID | None] = mapped_column(
@@ -77,8 +87,20 @@ class CarWash(Base):
     latitude: Mapped[float] = mapped_column(Float)
     longitude: Mapped[float] = mapped_column(Float)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_integrated: Mapped[bool] = mapped_column(Boolean, default=True)
     is_open_24_7: Mapped[bool] = mapped_column(Boolean, default=False)
-    minimum_price_minor: Mapped[int] = mapped_column(Integer, default=500)
+    minimum_price_minor: Mapped[int | None] = mapped_column(Integer, nullable=True, default=500)
+    external_source: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    external_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    opening_hours: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    website: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    operator: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    brand: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    self_service: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
@@ -202,3 +224,25 @@ class StationQrCode(Base):
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     station: Mapped[WashStation] = relationship(back_populates="qr_codes")
+
+
+class CatalogSyncRun(Base):
+    __tablename__ = "catalog_sync_runs"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    source: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24))
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_count: Mapped[int] = mapped_column(Integer, default=0)
+    valid_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_count: Mapped[int] = mapped_column(Integer, default=0)
+    updated_count: Mapped[int] = mapped_column(Integer, default=0)
+    unchanged_count: Mapped[int] = mapped_column(Integer, default=0)
+    invalid_count: Mapped[int] = mapped_column(Integer, default=0)
+    possible_duplicates: Mapped[int] = mapped_column(Integer, default=0)
+    integrated_linked: Mapped[int] = mapped_column(Integer, default=0)
+    catalog_only_count: Mapped[int] = mapped_column(Integer, default=0)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)

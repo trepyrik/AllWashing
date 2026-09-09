@@ -132,6 +132,12 @@ async def access_for_wash(
 
 
 async def require_wash_access(db: AsyncSession, *, user_id: UUID | None, car_wash_id: UUID) -> None:
+    wash = await db.get(CarWash, car_wash_id)
+    if wash is None or not wash.is_integrated:
+        raise ForbiddenError(
+            "catalog_only_wash",
+            "This wash is listed for discovery only and is not integrated with AllWashing",
+        )
     allowed, current, required = await access_for_wash(db, user_id=user_id, car_wash_id=car_wash_id)
     if not allowed:
         raise ForbiddenError(
