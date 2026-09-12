@@ -364,16 +364,16 @@ async def submit_car_wash(
     wash.lifecycle_status = WashLifecycleStatus.PENDING_REVIEW
     wash.is_active = False
     db.add(request)
-    await db.flush()
-    add_audit(
-        db,
-        event_type="owner.wash.submitted",
-        entity_type="wash_moderation_request",
-        entity_id=request.id,
-        actor_user_id=user.id,
-        data={"car_wash_id": str(wash.id), "request_type": "CREATE"},
-    )
     try:
+        await db.flush()
+        add_audit(
+            db,
+            event_type="owner.wash.submitted",
+            entity_type="wash_moderation_request",
+            entity_id=request.id,
+            actor_user_id=user.id,
+            data={"car_wash_id": str(wash.id), "request_type": "CREATE"},
+        )
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -441,16 +441,16 @@ async def claim_catalog_wash(
         note=payload.note,
     )
     db.add(request)
-    await db.flush()
-    add_audit(
-        db,
-        event_type="owner.wash.claim_submitted",
-        entity_type="wash_moderation_request",
-        entity_id=request.id,
-        actor_user_id=user.id,
-        data={"car_wash_id": str(wash.id), "request_type": "OSM_CLAIM"},
-    )
     try:
+        await db.flush()
+        add_audit(
+            db,
+            event_type="owner.wash.claim_submitted",
+            entity_type="wash_moderation_request",
+            entity_id=request.id,
+            actor_user_id=user.id,
+            data={"car_wash_id": str(wash.id), "request_type": "OSM_CLAIM"},
+        )
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
