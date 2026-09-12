@@ -32,6 +32,19 @@ class TariffVersionStatus(StrEnum):
     ARCHIVED = "ARCHIVED"
 
 
+class WashLifecycleStatus(StrEnum):
+    DRAFT = "DRAFT"
+    PENDING_REVIEW = "PENDING_REVIEW"
+    ACTIVE = "ACTIVE"
+    REJECTED = "REJECTED"
+
+
+class ModerationRequestStatus(StrEnum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
 class Company(Base):
     __tablename__ = "companies"
 
@@ -88,6 +101,9 @@ class CarWash(Base):
     longitude: Mapped[float] = mapped_column(Float)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_integrated: Mapped[bool] = mapped_column(Boolean, default=True)
+    lifecycle_status: Mapped[WashLifecycleStatus] = mapped_column(
+        String(24), default=WashLifecycleStatus.ACTIVE, index=True
+    )
     is_open_24_7: Mapped[bool] = mapped_column(Boolean, default=False)
     minimum_price_minor: Mapped[int | None] = mapped_column(Integer, nullable=True, default=500)
     external_source: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
@@ -105,6 +121,9 @@ class CarWash(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
     company: Mapped[Company | None] = relationship(back_populates="car_washes")
+    moderation_requests: Mapped[list["WashModerationRequest"]] = relationship(
+        back_populates="car_wash", cascade="all, delete-orphan"
+    )
     stations: Mapped[list["WashStation"]] = relationship(
         back_populates="car_wash", cascade="all, delete-orphan"
     )
@@ -128,6 +147,9 @@ class WashStation(Base):
     )
     controller_station_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     supports_add_credit: Mapped[bool] = mapped_column(Boolean, default=False)
+    equipment_status: Mapped[str] = mapped_column(String(24), default="UNKNOWN", index=True)
+    equipment_config: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     active_tariff_version_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tariff_versions.id", ondelete="SET NULL"), nullable=True
     )
@@ -246,3 +268,37 @@ class CatalogSyncRun(Base):
     integrated_linked: Mapped[int] = mapped_column(Integer, default=0)
     catalog_only_count: Mapped[int] = mapped_column(Integer, default=0)
     error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class WashModerationRequest(Base):
+    __tablename__ = "wash_moderation_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "car_wash_id", "request_type", "status", name="uq_wash_moderation_request_state"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    car_wash_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("car_washes.id", ondelete="CASCADE"), index=True
+    )
+    company_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    submitted_by_user_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    request_type: Mapped[str] = mapped_column(String(24), index=True)
+    status: Mapped[ModerationRequestStatus] = mapped_column(
+        String(24), default=ModerationRequestStatus.PENDING, index=True
+    )
+    note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    reviewed_by_user_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    review_note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    car_wash: Mapped[CarWash] = relationship(back_populates="moderation_requests")

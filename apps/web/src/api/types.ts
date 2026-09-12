@@ -20,6 +20,10 @@ export type Station = {
   name: string | null
   status: string
   active_tariff_version_id: string | null
+  supports_add_credit?: boolean
+  equipment_status?: string
+  equipment_config?: Record<string, string | number | boolean | null>
+  last_seen_at?: string | null
 }
 
 export type TariffRate = {
@@ -48,6 +52,12 @@ export type CarWash = {
   is_open_24_7: boolean
   minimum_price_minor: number
   distance_meters: number | null
+  company_id?: string | null
+  lifecycle_status?: string
+  is_integrated?: boolean
+  opening_hours?: string | null
+  phone?: string | null
+  website?: string | null
 }
 
 export type CarWashOverview = {
@@ -71,6 +81,9 @@ export type CarWashCreatePayload = {
   longitude: number
   is_open_24_7: boolean
   minimum_price_minor: number
+  opening_hours?: string | null
+  phone?: string | null
+  website?: string | null
 }
 
 export type StationCreatePayload = {
@@ -103,6 +116,18 @@ export type QrResolveResponse = {
   station: Station
   tariff: Tariff | null
   allowed_top_up_amounts_minor: number[]
+}
+
+export type ModerationRequest = {
+  id: string
+  car_wash_id: string
+  company_id: string
+  request_type: string
+  status: string
+  note: string | null
+  review_note: string | null
+  created_at: string
+  reviewed_at: string | null
 }
 
 export type PaymentStatus = {

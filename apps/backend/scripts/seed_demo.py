@@ -12,6 +12,7 @@ from app.modules.car_washes.models import (
     CarWash,
     Company,
     CompanyStatus,
+    CompanyUser,
     StationQrCode,
     StationStatus,
     TariffPlan,
@@ -34,6 +35,7 @@ from app.modules.subscriptions.models import (
 from app.modules.users.models import User, UserRole
 
 DEMO_ADMIN_PHONE = "+375291111111"
+DEMO_OWNER_PHONE = "+375292222222"
 DEMO_EXTERNAL_SOURCE = "allwashing-dev"
 DEMO_EXTERNAL_TYPE = "demo"
 
@@ -87,6 +89,37 @@ WASHES = (
         SubscriptionPlanCode.MAX,
     ),
 )
+
+
+async def add_osm_claim_fixture(session) -> CarWash:
+    existing = await session.scalar(
+        select(CarWash).where(
+            CarWash.external_source == "osm",
+            CarWash.external_type == "node",
+            CarWash.external_id == "owner-portal-demo-node",
+        )
+    )
+    if existing is not None:
+        existing.is_active = True
+        existing.is_integrated = False
+        return existing
+    wash = CarWash(
+        name="OSM Owner Portal Demo",
+        city="Минск",
+        address="Демо OSM, 12",
+        latitude=53.914,
+        longitude=27.586,
+        is_active=True,
+        is_integrated=False,
+        external_source="osm",
+        external_type="node",
+        external_id="owner-portal-demo-node",
+        source_name="OSM Owner Portal Demo",
+        opening_hours="08:00–22:00",
+    )
+    session.add(wash)
+    await session.flush()
+    return wash
 
 
 async def add_wash(session, company: Company, spec) -> CarWash:
@@ -210,6 +243,31 @@ async def main() -> None:
         demo_admin = await session.scalar(select(User).where(User.phone == DEMO_ADMIN_PHONE))
         if demo_admin is None:
             session.add(User(phone=DEMO_ADMIN_PHONE, role=UserRole.PLATFORM_ADMIN))
+        owner_company = await session.scalar(
+            select(Company).where(Company.name == "AllWashing Fictional Demo Owner")
+        )
+        if owner_company is None:
+            owner_company = Company(
+                name="AllWashing Fictional Demo Owner", status=CompanyStatus.ACTIVE
+            )
+            session.add(owner_company)
+            await session.flush()
+        demo_owner = await session.scalar(select(User).where(User.phone == DEMO_OWNER_PHONE))
+        if demo_owner is None:
+            demo_owner = User(phone=DEMO_OWNER_PHONE, role=UserRole.OWNER)
+            session.add(demo_owner)
+            await session.flush()
+        membership = await session.scalar(
+            select(CompanyUser).where(
+                CompanyUser.company_id == owner_company.id,
+                CompanyUser.user_id == demo_owner.id,
+            )
+        )
+        if membership is None:
+            session.add(
+                CompanyUser(company_id=owner_company.id, user_id=demo_owner.id, role="OWNER")
+            )
+        osm_fixture = await add_osm_claim_fixture(session)
         account = await session.scalar(
             select(PaymentProviderAccount).where(
                 PaymentProviderAccount.company_id == company.id,
@@ -255,6 +313,8 @@ async def main() -> None:
         await session.commit()
         print("Demo seed complete (additive; existing records preserved):")
         print(f"- platform admin phone: {DEMO_ADMIN_PHONE}")
+        print(f"- owner portal phone: {DEMO_OWNER_PHONE}")
+        print(f"- OSM claim fixture: {osm_fixture.id}")
         for item in created:
             print(f"- {item}")
 

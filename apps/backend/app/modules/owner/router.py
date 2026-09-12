@@ -4,33 +4,44 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.authorization import require_roles
 from app.core.database import get_db
+from app.modules.audit.service import add_audit
 from app.modules.car_washes.models import (
     CarWash,
     Company,
     CompanyStatus,
     CompanyUser,
+    ModerationRequestStatus,
     StationQrCode,
     TariffPlan,
     TariffRate,
     TariffVersion,
     TariffVersionStatus,
+    WashLifecycleStatus,
+    WashModerationRequest,
     WashProgram,
     WashStation,
 )
 from app.modules.car_washes.schemas import (
     CarWashCreate,
     CarWashResponse,
+    CarWashUpdate,
     CompanyCreate,
     CompanyResponse,
+    EquipmentUpdate,
+    ModerationResponse,
+    ModerationReview,
+    ModerationSubmit,
     OwnerCarWashOverview,
     OwnerDashboardResponse,
     StationCreate,
     StationResponse,
+    StationUpdate,
     TariffRateResponse,
     TariffVersionCreate,
     TariffVersionResponse,
@@ -39,9 +50,19 @@ from app.modules.payments.models import PaymentStatus, PaymentTransaction
 from app.modules.users.models import User, UserRole
 
 router = APIRouter(prefix="/owner", tags=["owner"])
+admin_router = APIRouter(prefix="/admin/owner", tags=["admin-owner"])
 OwnerUser = Annotated[
-    User, Depends(require_roles(UserRole.OWNER, UserRole.PLATFORM_ADMIN, UserRole.SUPER_ADMIN))
+    User,
+    Depends(
+        require_roles(
+            UserRole.OWNER,
+            UserRole.MANAGER,
+            UserRole.PLATFORM_ADMIN,
+            UserRole.SUPER_ADMIN,
+        )
+    ),
 ]
+AdminUser = Annotated[User, Depends(require_roles(UserRole.PLATFORM_ADMIN, UserRole.SUPER_ADMIN))]
 Db = Annotated[AsyncSession, Depends(get_db)]
 
 
@@ -219,6 +240,13 @@ async def create_company(payload: CompanyCreate, db: Db, user: OwnerUser) -> Com
     await db.flush()
     if not _is_platform(user):
         db.add(CompanyUser(company_id=company.id, user_id=user.id, role="OWNER"))
+    add_audit(
+        db,
+        event_type="owner.company.created",
+        entity_type="company",
+        entity_id=company.id,
+        actor_user_id=user.id,
+    )
     await db.commit()
     await db.refresh(company)
     return company
@@ -227,8 +255,21 @@ async def create_company(payload: CompanyCreate, db: Db, user: OwnerUser) -> Com
 @router.post("/car-washes", response_model=CarWashResponse, status_code=201)
 async def create_car_wash(payload: CarWashCreate, db: Db, user: OwnerUser) -> CarWash:
     await _require_company(db, user, payload.company_id)
-    wash = CarWash(**payload.model_dump())
+    wash = CarWash(
+        **payload.model_dump(),
+        is_active=False,
+        is_integrated=True,
+        lifecycle_status=WashLifecycleStatus.DRAFT,
+    )
     db.add(wash)
+    await db.flush()
+    add_audit(
+        db,
+        event_type="owner.wash.created",
+        entity_type="car_wash",
+        entity_id=wash.id,
+        actor_user_id=user.id,
+    )
     await db.commit()
     await db.refresh(wash)
     return wash
@@ -248,6 +289,263 @@ async def create_station(
         raise HTTPException(status_code=409, detail="Station number already exists") from exc
     await db.refresh(station)
     return station
+
+
+@router.patch("/car-washes/{car_wash_id}", response_model=CarWashResponse)
+async def update_car_wash(
+    car_wash_id: UUID, payload: CarWashUpdate, db: Db, user: OwnerUser
+) -> CarWash:
+    wash = await _require_wash(db, user, car_wash_id)
+    if wash.lifecycle_status == WashLifecycleStatus.ACTIVE:
+        raise HTTPException(status_code=409, detail="Active car washes require a new review")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(wash, field, value)
+    await db.commit()
+    await db.refresh(wash)
+    return wash
+
+
+@router.patch("/stations/{station_id}", response_model=StationResponse)
+async def update_station(
+    station_id: UUID, payload: StationUpdate, db: Db, user: OwnerUser
+) -> WashStation:
+    station = await db.get(WashStation, station_id)
+    if station is None:
+        raise HTTPException(status_code=404, detail="Station not found")
+    wash = await _require_wash(db, user, station.car_wash_id)
+    if wash.lifecycle_status == WashLifecycleStatus.ACTIVE:
+        raise HTTPException(status_code=409, detail="Active car washes require a new review")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(station, field, value)
+    await db.commit()
+    await db.refresh(station)
+    return station
+
+
+@router.patch("/stations/{station_id}/equipment", response_model=StationResponse)
+async def update_equipment(
+    station_id: UUID, payload: EquipmentUpdate, db: Db, user: OwnerUser
+) -> WashStation:
+    station = await db.get(WashStation, station_id)
+    if station is None:
+        raise HTTPException(status_code=404, detail="Station not found")
+    await _require_wash(db, user, station.car_wash_id)
+    station.equipment_status = payload.status
+    station.equipment_config = payload.config
+    station.last_seen_at = datetime.now(UTC)
+    await db.commit()
+    await db.refresh(station)
+    return station
+
+
+@router.post(
+    "/car-washes/{car_wash_id}/submit",
+    response_model=ModerationResponse,
+    status_code=201,
+)
+async def submit_car_wash(
+    car_wash_id: UUID, payload: ModerationSubmit, db: Db, user: OwnerUser
+) -> WashModerationRequest:
+    wash = await _require_wash(db, user, car_wash_id)
+    if wash.lifecycle_status == WashLifecycleStatus.ACTIVE:
+        raise HTTPException(status_code=409, detail="Car wash is already active")
+    if wash.lifecycle_status == WashLifecycleStatus.PENDING_REVIEW:
+        raise HTTPException(status_code=409, detail="Car wash already has a pending review")
+    if wash.company_id is None:
+        raise HTTPException(status_code=409, detail="Car wash has no company")
+    request = WashModerationRequest(
+        car_wash_id=wash.id,
+        company_id=wash.company_id,
+        submitted_by_user_id=user.id,
+        request_type="CREATE",
+        status=ModerationRequestStatus.PENDING,
+        note=payload.note,
+    )
+    wash.lifecycle_status = WashLifecycleStatus.PENDING_REVIEW
+    wash.is_active = False
+    db.add(request)
+    await db.flush()
+    add_audit(
+        db,
+        event_type="owner.wash.submitted",
+        entity_type="wash_moderation_request",
+        entity_id=request.id,
+        actor_user_id=user.id,
+        data={"car_wash_id": str(wash.id), "request_type": "CREATE"},
+    )
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409, detail="Car wash already has a moderation request"
+        ) from exc
+    await db.refresh(request)
+    return request
+
+
+@router.get("/catalog", response_model=list[CarWashResponse])
+async def list_catalog(db: Db, user: OwnerUser) -> list[CarWash]:
+    del user
+    return list(
+        (
+            await db.scalars(
+                select(CarWash)
+                .where(CarWash.is_active.is_(True), CarWash.is_integrated.is_(False))
+                .order_by(CarWash.city, CarWash.name)
+            )
+        ).all()
+    )
+
+
+@router.post(
+    "/catalog/{car_wash_id}/claim",
+    response_model=ModerationResponse,
+    status_code=201,
+)
+async def claim_catalog_wash(
+    car_wash_id: UUID,
+    payload: ModerationSubmit,
+    db: Db,
+    user: OwnerUser,
+) -> WashModerationRequest:
+    wash = await db.get(CarWash, car_wash_id)
+    if wash is None or not wash.is_active:
+        raise HTTPException(status_code=404, detail="Catalog car wash not found")
+    if wash.is_integrated:
+        raise HTTPException(status_code=409, detail="Car wash is already integrated")
+    if wash.external_source and wash.external_source.lower() not in {"osm", "openstreetmap"}:
+        raise HTTPException(status_code=409, detail="Only OSM catalog objects can be claimed")
+    company_ids = await _visible_company_ids(db, user)
+    if not company_ids:
+        raise HTTPException(status_code=409, detail="Create a company before claiming a car wash")
+    company_id = payload.company_id or company_ids[0]
+    if company_id not in company_ids:
+        raise HTTPException(status_code=403, detail="Company is outside your scope")
+    duplicate = await db.scalar(
+        select(CarWash.id).where(
+            CarWash.company_id == company_id,
+            func.lower(CarWash.city) == wash.city.lower(),
+            func.lower(CarWash.address) == wash.address.lower(),
+            CarWash.is_integrated.is_(True),
+        )
+    )
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="Company already has this car wash")
+    request = WashModerationRequest(
+        car_wash_id=wash.id,
+        company_id=company_id,
+        submitted_by_user_id=user.id,
+        request_type="OSM_CLAIM",
+        status=ModerationRequestStatus.PENDING,
+        note=payload.note,
+    )
+    db.add(request)
+    await db.flush()
+    add_audit(
+        db,
+        event_type="owner.wash.claim_submitted",
+        entity_type="wash_moderation_request",
+        entity_id=request.id,
+        actor_user_id=user.id,
+        data={"car_wash_id": str(wash.id), "request_type": "OSM_CLAIM"},
+    )
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        detail = "Car wash already has a pending claim"
+        error = HTTPException(status_code=409, detail=detail)
+        raise error from exc
+    await db.refresh(request)
+    return request
+
+
+@router.get("/moderation", response_model=list[ModerationResponse])
+async def list_owner_moderation(db: Db, user: OwnerUser) -> list[WashModerationRequest]:
+    company_ids = await _visible_company_ids(db, user)
+    if not company_ids:
+        return []
+    return list(
+        (
+            await db.scalars(
+                select(WashModerationRequest)
+                .where(WashModerationRequest.company_id.in_(company_ids))
+                .order_by(WashModerationRequest.created_at.desc())
+            )
+        ).all()
+    )
+
+
+async def _review_moderation(
+    request_id: UUID,
+    payload: ModerationReview,
+    db: AsyncSession,
+    user: User,
+    decision: ModerationRequestStatus,
+) -> WashModerationRequest:
+    request = await db.get(WashModerationRequest, request_id)
+    if request is None:
+        raise HTTPException(status_code=404, detail="Moderation request not found")
+    if request.status != ModerationRequestStatus.PENDING:
+        raise HTTPException(status_code=409, detail="Moderation request is already reviewed")
+    wash = await db.get(CarWash, request.car_wash_id)
+    if wash is None:
+        raise HTTPException(status_code=404, detail="Car wash not found")
+    request.status = decision
+    request.reviewed_by_user_id = user.id
+    request.review_note = payload.note
+    request.reviewed_at = datetime.now(UTC)
+    if decision == ModerationRequestStatus.APPROVED:
+        wash.company_id = request.company_id
+        wash.is_integrated = True
+        wash.is_active = True
+        wash.lifecycle_status = WashLifecycleStatus.ACTIVE
+    elif request.request_type == "CREATE":
+        wash.is_active = False
+        wash.lifecycle_status = WashLifecycleStatus.REJECTED
+    add_audit(
+        db,
+        event_type=f"admin.wash.{decision.value.lower()}",
+        entity_type="wash_moderation_request",
+        entity_id=request.id,
+        actor_user_id=user.id,
+        data={"car_wash_id": str(wash.id), "request_type": request.request_type},
+    )
+    await db.commit()
+    await db.refresh(request)
+    return request
+
+
+@admin_router.get("/moderation", response_model=list[ModerationResponse])
+@admin_router.get("/claims", response_model=list[ModerationResponse])
+async def admin_moderation_queue(db: Db, user: AdminUser) -> list[WashModerationRequest]:
+    del user
+    return list(
+        (
+            await db.scalars(
+                select(WashModerationRequest)
+                .where(WashModerationRequest.status == ModerationRequestStatus.PENDING)
+                .order_by(WashModerationRequest.created_at)
+            )
+        ).all()
+    )
+
+
+@admin_router.post("/moderation/{request_id}/approve", response_model=ModerationResponse)
+@admin_router.post("/claims/{request_id}/approve", response_model=ModerationResponse)
+async def admin_approve_moderation(
+    request_id: UUID, payload: ModerationReview, db: Db, user: AdminUser
+) -> WashModerationRequest:
+    return await _review_moderation(request_id, payload, db, user, ModerationRequestStatus.APPROVED)
+
+
+@admin_router.post("/moderation/{request_id}/reject", response_model=ModerationResponse)
+@admin_router.post("/claims/{request_id}/reject", response_model=ModerationResponse)
+async def admin_reject_moderation(
+    request_id: UUID, payload: ModerationReview, db: Db, user: AdminUser
+) -> WashModerationRequest:
+    return await _review_moderation(request_id, payload, db, user, ModerationRequestStatus.REJECTED)
 
 
 @router.post("/stations/{station_id}/qr", status_code=201)

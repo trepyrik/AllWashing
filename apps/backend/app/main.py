@@ -20,6 +20,7 @@ from app.modules.auth.dev_router import router as auth_dev_router
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
 from app.modules.health.router import router as health_router
+from app.modules.owner.router import admin_router as owner_admin_router
 from app.modules.owner.router import router as owner_router
 from app.modules.payment_accounts.router import admin_router as payment_account_admin_router
 from app.modules.payment_accounts.router import owner_router as payment_account_owner_router
@@ -120,6 +121,7 @@ if settings.env == AppEnvironment.DEVELOPMENT and settings.dev_auth_diagnostics:
 app.include_router(users_router, prefix="/api/v1")
 app.include_router(car_washes_router, prefix="/api/v1")
 app.include_router(owner_router, prefix="/api/v1")
+app.include_router(owner_admin_router, prefix="/api/v1")
 app.include_router(payment_account_admin_router, prefix="/api/v1")
 app.include_router(payment_account_owner_router, prefix="/api/v1")
 app.include_router(payment_methods_router, prefix="/api/v1")

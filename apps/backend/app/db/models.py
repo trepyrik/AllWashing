@@ -10,6 +10,7 @@ from app.modules.car_washes.models import (
     TariffPlan,
     TariffRate,
     TariffVersion,
+    WashModerationRequest,
     WashProgram,
     WashStation,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "CatalogSyncRun",
     "Company",
     "CompanyUser",
+    "WashModerationRequest",
     "EquipmentCommand",
     "PaymentEvent",
     "PaymentProviderOperation",

@@ -45,6 +45,7 @@ const washForm = reactive({
   longitude: 27.559,
   is_open_24_7: true,
   minimum_price: 5,
+  opening_hours: '',
 })
 
 const stationForm = reactive({
@@ -181,12 +182,27 @@ async function submitWash() {
       longitude: Number(washForm.longitude),
       is_open_24_7: washForm.is_open_24_7,
       minimum_price_minor: Math.round(Number(washForm.minimum_price) * 100),
+      opening_hours: washForm.is_open_24_7 ? '24/7' : washForm.opening_hours.trim() || null,
     })
     selectedWashId.value = wash.id
     washForm.name = ''
     washForm.address = ''
     successMessage.value = `Мойка «${wash.name}» создана.`
     activeForm.value = null
+    await refreshData()
+  } catch (error) {
+    errorMessage.value = describeError(error)
+  } finally {
+    isSaving.value = false
+  }
+}
+
+async function submitModeration(carWashId: string) {
+  clearMessages()
+  isSaving.value = true
+  try {
+    await ownerApi.submitCarWash(carWashId, 'Проверка данных объекта владельцем')
+    successMessage.value = 'Мойка отправлена на проверку администратора.'
     await refreshData()
   } catch (error) {
     errorMessage.value = describeError(error)
@@ -354,6 +370,10 @@ async function copyQr(url: string) {
           <input v-model="washForm.is_open_24_7" type="checkbox" />
           Работает круглосуточно
         </label>
+        <label class="form-span-2">
+          Часы работы
+          <input v-model="washForm.opening_hours" maxlength="255" placeholder="08:00–22:00 ежедневно" />
+        </label>
         <div class="form-actions form-span-2">
           <button type="submit" :disabled="isSaving">{{ isSaving ? 'Создаём…' : 'Создать мойку' }}</button>
           <button class="button-secondary" type="button" @click="activeForm = null">Отмена</button>
@@ -456,15 +476,25 @@ async function copyQr(url: string) {
       <article v-for="item in carWashes" :key="item.car_wash.id" class="panel management-wash-card">
         <header class="management-wash-header">
           <div>
-            <div class="wash-title-line">
-              <h3>{{ item.car_wash.name }}</h3>
-              <span v-if="item.car_wash.is_open_24_7" class="open-badge">24/7</span>
+          <div class="wash-title-line">
+            <h3>{{ item.car_wash.name }}</h3>
+            <span v-if="item.car_wash.is_open_24_7" class="open-badge">24/7</span>
+            <span class="published-badge">{{ item.car_wash.lifecycle_status || 'ACTIVE' }}</span>
             </div>
             <p>{{ item.car_wash.city }}, {{ item.car_wash.address }}</p>
           </div>
           <div class="card-actions">
             <button class="button-secondary" type="button" @click="openForm('station', item.car_wash.id)">+ Пост</button>
             <button type="button" @click="openForm('tariff', item.car_wash.id)">Новый тариф</button>
+            <button
+              v-if="item.car_wash.lifecycle_status !== 'ACTIVE' && item.car_wash.lifecycle_status !== 'PENDING_REVIEW'"
+              class="button-secondary"
+              type="button"
+              :disabled="isSaving"
+              @click="submitModeration(item.car_wash.id)"
+            >
+              Отправить на модерацию
+            </button>
           </div>
         </header>
 

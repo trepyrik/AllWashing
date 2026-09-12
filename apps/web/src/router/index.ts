@@ -5,6 +5,7 @@ import ClientQrView from '@/views/ClientQrView.vue'
 import LoginView from '@/views/LoginView.vue'
 import LocalAcceptanceView from '@/views/LocalAcceptanceView.vue'
 import ObjectsView from '@/views/ObjectsView.vue'
+import ModerationView from '@/views/ModerationView.vue'
 import PaymentStatusView from '@/views/PaymentStatusView.vue'
 import PaymentReturnView from '@/views/PaymentReturnView.vue'
 import SubscriptionsView from '@/views/SubscriptionsView.vue'
@@ -25,6 +26,7 @@ export const router = createRouter({
       children: [
         { path: '', name: 'owner', component: DashboardView },
         { path: 'objects', name: 'owner-objects', component: ObjectsView },
+        { path: 'moderation', name: 'owner-moderation', component: ModerationView },
         { path: 'payments', name: 'admin-payments', component: PaymentStatusView, meta: { adminOnly: true } },
         { path: 'subscriptions', name: 'admin-subscriptions', component: SubscriptionsView, meta: { adminOnly: true } },
       ],

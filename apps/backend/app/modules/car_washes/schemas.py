@@ -26,6 +26,7 @@ class StationResponse(BaseModel):
 class CarWashResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
+    company_id: UUID | None = None
     name: str
     city: str
     address: str
@@ -41,6 +42,8 @@ class CarWashResponse(BaseModel):
     stations_count: int = 0
     source: str = "allwashing"
     is_integrated: bool = True
+    is_active: bool = True
+    lifecycle_status: str = "ACTIVE"
     opening_hours: str | None = None
     phone: str | None = None
     website: str | None = None
@@ -84,12 +87,68 @@ class CarWashCreate(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     is_open_24_7: bool = False
     minimum_price_minor: int = Field(default=500, ge=1, le=1_000_000)
+    opening_hours: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
+    website: str | None = Field(default=None, max_length=500)
 
 
 class StationCreate(BaseModel):
     number: int = Field(ge=1, le=999)
     name: str | None = Field(default=None, max_length=120)
     controller_station_id: str | None = Field(default=None, max_length=120)
+    supports_add_credit: bool = False
+    equipment_status: str = "UNKNOWN"
+    equipment_config: dict[str, str | int | bool | None] = {}
+    last_seen_at: datetime | None = None
+
+
+class CarWashUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    city: str | None = Field(default=None, min_length=2, max_length=100)
+    address: str | None = Field(default=None, min_length=3, max_length=255)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    is_open_24_7: bool | None = None
+    opening_hours: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
+    website: str | None = Field(default=None, max_length=500)
+    minimum_price_minor: int | None = Field(default=None, ge=1, le=1_000_000)
+
+
+class StationUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    status: str | None = Field(
+        default=None, pattern=r"^(AVAILABLE|RESERVED|BUSY|OFFLINE|DISABLED)$"
+    )
+    controller_station_id: str | None = Field(default=None, max_length=120)
+    supports_add_credit: bool | None = None
+
+
+class EquipmentUpdate(BaseModel):
+    status: str = Field(pattern=r"^(UNKNOWN|ONLINE|OFFLINE|FAULT|MAINTENANCE)$")
+    config: dict[str, str | int | bool | None] = Field(default_factory=dict, max_length=50)
+
+
+class ModerationSubmit(BaseModel):
+    company_id: UUID | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ModerationReview(BaseModel):
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ModerationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    car_wash_id: UUID
+    company_id: UUID
+    request_type: str
+    status: str
+    note: str | None
+    review_note: str | None
+    created_at: datetime
+    reviewed_at: datetime | None
 
 
 class ProgramRateInput(BaseModel):

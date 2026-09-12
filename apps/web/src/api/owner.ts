@@ -6,6 +6,7 @@ import type {
   Company,
   CompanyCreatePayload,
   DashboardSummary,
+  ModerationRequest,
   QrIssueResponse,
   Station,
   StationCreatePayload,
@@ -50,5 +51,36 @@ export const ownerApi = {
     return (
       await api.post<QrIssueResponse>(`/api/v1/owner/stations/${stationId}/qr`)
     ).data
+  },
+
+  async catalog(): Promise<CarWash[]> {
+    return (await api.get<CarWash[]>('/api/v1/owner/catalog')).data
+  },
+
+  async claimCatalog(carWashId: string, companyId: string | null, note: string): Promise<ModerationRequest> {
+    return (await api.post<ModerationRequest>(`/api/v1/owner/catalog/${carWashId}/claim`, {
+      company_id: companyId,
+      note: note || null,
+    })).data
+  },
+
+  async moderation(): Promise<ModerationRequest[]> {
+    return (await api.get<ModerationRequest[]>('/api/v1/owner/moderation')).data
+  },
+
+  async submitCarWash(carWashId: string, note: string): Promise<ModerationRequest> {
+    return (await api.post<ModerationRequest>(`/api/v1/owner/car-washes/${carWashId}/submit`, {
+      note: note || null,
+    })).data
+  },
+
+  async adminModeration(): Promise<ModerationRequest[]> {
+    return (await api.get<ModerationRequest[]>('/api/v1/admin/owner/moderation')).data
+  },
+
+  async reviewModeration(requestId: string, decision: 'approve' | 'reject', note: string): Promise<ModerationRequest> {
+    return (await api.post<ModerationRequest>(`/api/v1/admin/owner/moderation/${requestId}/${decision}`, {
+      note: note || null,
+    })).data
   },
 }
