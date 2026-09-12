@@ -632,7 +632,7 @@ async def create_tariff(
                 program_code=program.code,
                 program_name=program.name,
                 price_minor_per_minute=rate.price_minor_per_minute,
-                billing_interval_ms=rate.billing_interval_ms,
+                billing_interval_ms=rate.billing_interval_ms or 1000,
             )
         )
     await db.execute(

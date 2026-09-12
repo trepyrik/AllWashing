@@ -242,7 +242,10 @@ async def main() -> None:
             await session.flush()
         demo_admin = await session.scalar(select(User).where(User.phone == DEMO_ADMIN_PHONE))
         if demo_admin is None:
-            session.add(User(phone=DEMO_ADMIN_PHONE, role=UserRole.PLATFORM_ADMIN))
+            demo_admin = User(phone=DEMO_ADMIN_PHONE, role=UserRole.PLATFORM_ADMIN)
+            session.add(demo_admin)
+        elif demo_admin.role != UserRole.PLATFORM_ADMIN:
+            demo_admin.role = UserRole.PLATFORM_ADMIN
         owner_company = await session.scalar(
             select(Company).where(Company.name == "AllWashing Fictional Demo Owner")
         )
@@ -257,6 +260,8 @@ async def main() -> None:
             demo_owner = User(phone=DEMO_OWNER_PHONE, role=UserRole.OWNER)
             session.add(demo_owner)
             await session.flush()
+        elif demo_owner.role != UserRole.OWNER:
+            demo_owner.role = UserRole.OWNER
         membership = await session.scalar(
             select(CompanyUser).where(
                 CompanyUser.company_id == owner_company.id,

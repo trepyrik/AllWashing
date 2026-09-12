@@ -693,13 +693,20 @@ try {
     'POST',
     /^\/api\/v1\/stations\/[^/]+\/reservations$/,
   );
+  const availableStation = page
+    .locator('flt-semantics[flt-tappable]')
+    .filter({ hasText: 'Свободен' })
+    .first();
+  for (let attempt = 0; attempt < 8 && (await availableStation.count()) === 0; attempt += 1) {
+    await page.mouse.move(420, 640);
+    await page.mouse.wheel(0, 900);
+    await page.waitForTimeout(150);
+  }
+  assert.equal(await availableStation.count(), 1, 'Free station was not rendered after scrolling');
+  await availableStation.scrollIntoViewIfNeeded();
   const [reservationResponse] = await Promise.all([
     reservationPromise,
-    page
-      .locator('flt-semantics[flt-tappable]')
-      .filter({ hasText: 'Свободен' })
-      .first()
-      .click(),
+    availableStation.click(),
   ]);
   assertSuccess(reservationResponse, 'wash reservation');
   await waitForSemanticText(page, 'Банковская карта');
