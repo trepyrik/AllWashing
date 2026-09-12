@@ -1,5 +1,8 @@
 import hashlib
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from time import perf_counter
+from typing import cast
 
 import structlog
 
@@ -35,6 +38,7 @@ class SmsRouter:
             if not route.enabled or provider.provider_name in attempted:
                 continue
             attempted.add(provider.provider_name)
+            started = perf_counter()
             result = await provider.send_message(
                 phone=phone,
                 message=message,
@@ -50,6 +54,7 @@ class SmsRouter:
                 status=result.status,
                 error_category=result.error_category,
                 retryable=result.retryable,
+                latency_ms=round((perf_counter() - started) * 1000, 2),
             )
             if result.accepted:
                 return result
@@ -68,3 +73,17 @@ class SmsRouter:
             provider_error_code_sanitized="NO_ENABLED_PROVIDER",
             error_category=SmsErrorCategory.PROVIDER_UNAVAILABLE,
         )
+
+    async def get_delivery_status(self, *, provider: str, message_id: str) -> SmsDeliveryStatus:
+        for route in self._routes:
+            if not route.enabled or route.provider.provider_name != provider:
+                continue
+            status_method = getattr(route.provider, "get_delivery_status", None)
+            if not callable(status_method):
+                return SmsDeliveryStatus.UNKNOWN
+            get_status = cast(
+                Callable[..., Awaitable[SmsDeliveryStatus]],
+                status_method,
+            )
+            return await get_status(message_id=message_id)
+        return SmsDeliveryStatus.UNKNOWN

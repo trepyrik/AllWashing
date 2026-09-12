@@ -7,6 +7,7 @@ from app.core.config import AppEnvironment, get_settings
 from app.core.database import SessionFactory
 from app.core.redis_client import get_redis
 from app.integrations.payment_provider.factory import payment_configuration_readiness
+from app.integrations.sms.factory import sms_configuration_readiness
 from app.modules.car_washes.models import CarWash
 from app.modules.subscriptions.models import (
     SubscriptionPlan,
@@ -38,6 +39,12 @@ async def ready() -> dict[str, str]:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=payment_error,
         )
+    sms_ready, sms_error = sms_configuration_readiness()
+    if not sms_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=sms_error,
+        )
     try:
         async with asyncio.timeout(3):
             async with SessionFactory() as session:
@@ -53,6 +60,7 @@ async def ready() -> dict[str, str]:
         "database": "ok",
         "redis": "ok",
         "payment_provider": "configured",
+        "sms_provider": get_settings().sms_provider,
     }
 
 

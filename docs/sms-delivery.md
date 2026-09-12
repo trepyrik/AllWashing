@@ -35,18 +35,16 @@ does not fall back in that case. This conservative rule prevents uncontrolled du
 
 ### Fake
 
-`fake` is deterministic, sends no network traffic, logs no OTP, and is forbidden in production. It
-is intended for local development and tests only.
+`fake` is deterministic, sends no network traffic, logs no OTP, and is forbidden in staging and
+production. It is intended for local development and tests only.
 
 ### SMS.BY aggregator (implemented and recommended first launch)
 
 The SMS.BY v2.5 documentation publishes:
 
-- API-key authentication and base URL: <https://sms.by/api-docs/auth>
-- single-message `POST /api/v1/sendQuickSMS` and delivery-status `GET /api/v1/checkSMS` contracts:
-  <https://sms.by/api-docs/sms-messages/>
-- OTP/transactional SMS as a supported use case and alpha-name onboarding:
-  <https://sms.by/sending-sms>
+- API documentation and API-key authentication: <https://app.sms.by/api/docs>
+- single-message `POST /api/v1/sendQuickSMS` and delivery-status `GET /api/v1/checkSMS` contracts
+  are documented there.
 
 SMS.BY states that it works directly with mobile operators and supports sending internationally. Its
 business page explicitly describes one-time codes as a transaction-confirmation use case. This
@@ -96,11 +94,10 @@ BACKEND_SMS_PROVIDER=fake
 BACKEND_AUTH_DEV_CODE=000000
 ```
 
-Production aggregator routing:
+Production aggregator:
 
 ```dotenv
-BACKEND_SMS_PROVIDER=router
-BACKEND_SMS_PRIMARY_PROVIDER=smsby
+BACKEND_SMS_PROVIDER=smsby
 BACKEND_SMS_SECONDARY_PROVIDER=
 BACKEND_SMS_TERTIARY_PROVIDER=
 BACKEND_SMS_DISABLED_PROVIDERS=
@@ -113,9 +110,10 @@ BACKEND_SMSBY_ALPHANAME_ID=<approved numeric sender ID>
 BACKEND_SMS_MESSAGE_TEMPLATE=Код AllWashing: {code}. Никому не сообщайте его.
 ```
 
-Provider names may be disabled with a comma-separated list. Secrets belong in the deployment secret
-store, never source control. Keep the API URLs HTTPS. The adapter has explicit connect and overall
-timeouts and verifies TLS certificates.
+`router` remains available for explicitly configured ordered providers and safe fallback. Provider
+names may be disabled with a comma-separated list. Secrets belong in the deployment secret store,
+never source control. Keep the API URLs HTTPS. Startup fails closed when `smsby` credentials or
+alpha-name ID are missing, and fake delivery is rejected in staging and production.
 
 ## Security and observability
 
@@ -136,6 +134,18 @@ formats, SMS.BY response/error normalization, conservative timeout behavior, sta
 auth OTP paths.
 
 Real acceptance requires credentials injected outside source control and a manually supplied test
-number. Record provider acceptance, physical receipt, and successful OTP verification. Repeat on
-A1, MTS, and life:) test SIMs when available. Do not infer or claim multi-network delivery from a
-prefix or from an unexecuted contract.
+number. The controlled smoke command is intentionally separate from pytest and browser E2E:
+
+```text
+python -m scripts.test_sms_delivery --phone +375... --yes
+# or set SMS_TEST_PHONE and use: python -m scripts.test_sms_delivery --yes
+```
+
+It reads `BACKEND_SMSBY_API_KEY`, `BACKEND_SMSBY_ALPHANAME_ID`, and provider URLs from the
+environment, masks the destination, and polls `checkSMS` without printing secrets. Do not run it
+unless sending a real, potentially billable SMS is intended. If those credentials or a test phone
+are unavailable, the result is `REAL SMS TEST = NOT RUN`.
+
+Record provider acceptance, physical receipt, and successful OTP verification. Repeat on A1, MTS,
+and life:) test SIMs when available. Do not infer or claim multi-network delivery from a prefix or
+from an unexecuted contract.

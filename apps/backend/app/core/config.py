@@ -186,6 +186,18 @@ class Settings(BaseSettings):
             raise ValueError("SMS message template must contain {code} exactly once")
         return value
 
+    @field_validator("smsby_alphaname_id")
+    @classmethod
+    def normalize_smsby_alphaname_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            return None
+        if not normalized.isdigit() or int(normalized) <= 0:
+            raise ValueError("SMS.BY alpha-name ID must be a positive integer")
+        return normalized
+
     @field_validator("auth_dev_code", "email_dev_code")
     @classmethod
     def validate_development_auth_code(cls, value: str | None) -> str | None:

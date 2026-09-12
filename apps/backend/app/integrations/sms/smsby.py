@@ -99,7 +99,10 @@ class SmsByProvider:
 
         try:
             payload: Mapping[str, Any] = response.json()
-            message_id = str(payload["sms_id"])
+            message_id_value = payload["sms_id"]
+            if isinstance(message_id_value, bool) or not str(message_id_value).isdigit():
+                raise ValueError("invalid sms id")
+            message_id = str(message_id_value)
         except (TypeError, ValueError, KeyError):
             return self._failure(
                 SmsErrorCategory.UNKNOWN,
@@ -134,9 +137,20 @@ class SmsByProvider:
             payload: Mapping[str, Any] = response.json()
         except (TypeError, ValueError):
             return SmsDeliveryStatus.UNKNOWN
+        if not isinstance(payload, Mapping):
+            return SmsDeliveryStatus.UNKNOWN
         if payload.get("delivered"):
             return SmsDeliveryStatus.DELIVERED
         if payload.get("sent"):
+            return SmsDeliveryStatus.ACCEPTED
+        status = str(payload.get("status", "")).upper()
+        if status in {"DELIVERED", "DELIVERY_OK"}:
+            return SmsDeliveryStatus.DELIVERED
+        if status in {"FAILED", "ERROR", "REJECTED"}:
+            return SmsDeliveryStatus.FAILED
+        if status in {"EXPIRED", "EXPIRE"}:
+            return SmsDeliveryStatus.EXPIRED
+        if status in {"NEW", "SENT", "ACCEPTED", "PROCESSING"}:
             return SmsDeliveryStatus.ACCEPTED
         return SmsDeliveryStatus.UNKNOWN
 

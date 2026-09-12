@@ -9,6 +9,7 @@ from app.integrations.sms.base import (
     SmsDeliveryStatus,
     SmsErrorCategory,
 )
+from app.integrations.sms.factory import sms_configuration_readiness
 from app.integrations.sms.fake import FakeSmsProvider
 from app.integrations.sms.router import SmsProviderRoute, SmsRouter
 from app.integrations.sms.smsby import SmsByProvider
@@ -284,3 +285,77 @@ async def test_smsby_delivery_status_is_normalized_without_webhook() -> None:
         )
     )
     assert await provider.get_delivery_status(message_id="2637396") == SmsDeliveryStatus.DELIVERED
+
+
+@pytest.mark.asyncio
+async def test_router_polls_status_through_the_provider_abstraction() -> None:
+    provider = smsby_provider(
+        httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                request=request,
+                json={"sms_id": 2637396, "status": "DELIVERED"},
+            )
+        )
+    )
+    router = SmsRouter([SmsProviderRoute(provider)])
+    assert (
+        await router.get_delivery_status(provider="smsby", message_id="2637396")
+        == SmsDeliveryStatus.DELIVERED
+    )
+
+
+@pytest.mark.asyncio
+async def test_smsby_rejects_malformed_success_message_id() -> None:
+    provider = smsby_provider(
+        httpx.MockTransport(
+            lambda request: httpx.Response(200, request=request, json={"sms_id": None})
+        )
+    )
+    rejected = await provider.send_message(
+        phone="+375291234567", message="OTP template", request_id="challenge-9"
+    )
+    assert rejected.accepted is False
+    assert rejected.provider_error_code_sanitized == "MALFORMED_SUCCESS_RESPONSE"
+
+
+@pytest.mark.asyncio
+async def test_smsby_ambiguous_request_error_does_not_fallback() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.NetworkError("ambiguous", request=request)
+
+    primary = smsby_provider(httpx.MockTransport(handler))
+    secondary = StubProvider("secondary", [result("secondary", accepted=True)])
+    rejected = await SmsRouter([SmsProviderRoute(primary), SmsProviderRoute(secondary)]).send_otp(
+        phone="+375291234567", message="safe", request_id="challenge-10"
+    )
+    assert rejected.accepted is False
+    assert rejected.error_category == SmsErrorCategory.UNKNOWN
+    assert secondary.calls == []
+
+
+def test_smsby_configuration_is_fail_closed_outside_local_environments() -> None:
+    from app.core.config import AppEnvironment, Settings
+
+    staging = Settings(
+        secret_key="staging-secret-that-is-at-least-32-characters",
+        env=AppEnvironment.STAGING,
+        sms_provider="fake",
+        fake_payment_webhook_secret="test-only-fake-payment-webhook-secret",
+    )
+    ready, reason = sms_configuration_readiness(staging)
+    assert ready is False
+    assert "staging" in reason
+
+
+def test_smsby_requires_credentials_when_explicitly_selected() -> None:
+    from app.core.config import Settings
+
+    settings = Settings(
+        secret_key="development-secret-that-is-at-least-32-characters",
+        sms_provider="smsby",
+        fake_payment_webhook_secret="test-only-fake-payment-webhook-secret",
+    )
+    ready, reason = sms_configuration_readiness(settings)
+    assert ready is False
+    assert "BACKEND_SMSBY_API_KEY" in reason

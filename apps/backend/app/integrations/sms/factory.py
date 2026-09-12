@@ -1,4 +1,4 @@
-from app.core.config import Settings, get_settings
+from app.core.config import AppEnvironment, Settings, get_settings
 from app.integrations.sms.base import SmsProvider
 from app.integrations.sms.fake import FakeSmsProvider
 from app.integrations.sms.router import SmsProviderRoute, SmsRouter
@@ -7,14 +7,16 @@ from app.integrations.sms.smsby import SmsByProvider
 
 def _build_provider(name: str, config: Settings) -> SmsProvider:
     if name == "fake":
-        if config.is_production:
-            raise RuntimeError("Fake SMS delivery is forbidden in production")
+        if config.env in {AppEnvironment.STAGING, AppEnvironment.PRODUCTION}:
+            raise RuntimeError("Fake SMS delivery is forbidden in staging and production")
         return FakeSmsProvider()
     if name == "smsby":
         if config.smsby_api_key is None or not config.smsby_api_key.get_secret_value():
             raise RuntimeError("SMS.BY requires BACKEND_SMSBY_API_KEY")
         if not config.smsby_alphaname_id:
             raise RuntimeError("SMS.BY requires BACKEND_SMSBY_ALPHANAME_ID")
+        if config.smsby_api_url.scheme != "https" or config.smsby_status_api_url.scheme != "https":
+            raise RuntimeError("SMS.BY endpoints must use HTTPS")
         return SmsByProvider(
             api_url=str(config.smsby_api_url),
             status_api_url=str(config.smsby_status_api_url),
@@ -54,9 +56,26 @@ def get_sms_delivery_service(settings: Settings | None = None) -> SmsRouter:
         for name in names
         if name not in disabled
     ]
+    if not routes:
+        raise RuntimeError("No enabled SMS provider is configured")
     return SmsRouter(routes)
 
 
 def get_sms_provider(settings: Settings | None = None) -> SmsRouter:
     """Backward-compatible alias for callers outside the auth module."""
     return get_sms_delivery_service(settings)
+
+
+def sms_configuration_readiness(settings: Settings | None = None) -> tuple[bool, str]:
+    config = settings or get_settings()
+    try:
+        get_sms_delivery_service(config)
+    except RuntimeError as exc:
+        return False, str(exc)
+    return True, "ready"
+
+
+def ensure_sms_startup_ready(settings: Settings | None = None) -> None:
+    ready, reason = sms_configuration_readiness(settings)
+    if not ready:
+        raise RuntimeError(reason)

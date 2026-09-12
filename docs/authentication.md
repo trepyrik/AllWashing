@@ -28,9 +28,13 @@ supported by the Flutter fields.
 
 ## Configuration
 
-- `BACKEND_SMS_PROVIDER=fake` provides deterministic, network-free development behavior with
+- `BACKEND_SMS_PROVIDER=fake` provides deterministic, network-free development/test behavior with
   `BACKEND_AUTH_DEV_CODE`; neither the code nor the full phone is logged.
+- `BACKEND_SMS_PROVIDER=smsby` selects the real SMS.BY adapter explicitly. It requires
+  `BACKEND_SMSBY_API_KEY` and `BACKEND_SMSBY_ALPHANAME_ID`; the URLs and bounded timeouts are also
+  configurable. Use `python -m scripts.test_sms_delivery --yes` only for a deliberate real-message
+  smoke test.
 - `BACKEND_SMS_PROVIDER=router` follows the primary/secondary/tertiary provider configuration.
   `smsby` is the documented production adapter currently implemented. No credentials are committed.
-- Production use of the fake provider is refused when delivery is attempted.
+- Staging and production use of the fake provider is refused during startup and delivery.
 - Fake development verification must not be enabled in production.

@@ -16,6 +16,7 @@ from app.core.errors import DomainError
 from app.core.logging import configure_logging
 from app.core.redis_client import close_redis
 from app.integrations.payment_provider.factory import ensure_payment_startup_ready
+from app.integrations.sms.factory import ensure_sms_startup_ready
 from app.modules.auth.dev_router import router as auth_dev_router
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
@@ -58,6 +59,7 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     ensure_payment_startup_ready(settings)
+    ensure_sms_startup_ready(settings)
     logger.info("application_started", environment=settings.env.value)
     yield
     await close_redis()
