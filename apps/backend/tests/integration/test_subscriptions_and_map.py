@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import SessionFactory
@@ -55,10 +56,18 @@ from app.modules.users.models import User, UserRole
 pytestmark = pytest.mark.integration
 
 
+async def unique_test_phone(db: AsyncSession) -> str:
+    for _ in range(20):
+        subscriber = 2_000_000 + uuid4().int % 8_000_000
+        phone = f"+37529{subscriber:07d}"
+        if await db.scalar(select(User.id).where(User.phone == phone)) is None:
+            return phone
+    raise AssertionError("Could not allocate a unique test phone")
+
+
 async def make_user(*, role: UserRole = UserRole.CLIENT) -> User:
     async with SessionFactory() as db:
-        subscriber = 2_000_000 + uuid4().int % 8_000_000
-        user = User(phone=f"+37529{subscriber:07d}", role=role)
+        user = User(phone=await unique_test_phone(db), role=role)
         db.add(user)
         await db.commit()
         await db.refresh(user)
@@ -686,9 +695,8 @@ async def test_platform_admin_can_update_plan_and_wash_assignments() -> None:
 
 @pytest.mark.asyncio
 async def test_otp_refresh_rotation_and_logout_revoke_tokens() -> None:
-    subscriber = 2_000_000 + uuid4().int % 8_000_000
-    phone = f"+37529{subscriber:07d}"
     async with SessionFactory() as db:
+        phone = await unique_test_phone(db)
         db.add(User(phone=phone))
         await db.commit()
     code = get_settings().auth_dev_code
