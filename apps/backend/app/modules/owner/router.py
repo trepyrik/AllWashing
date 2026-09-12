@@ -492,6 +492,36 @@ async def _review_moderation(
     wash = await db.get(CarWash, request.car_wash_id)
     if wash is None:
         raise HTTPException(status_code=404, detail="Car wash not found")
+    existing_approved = None
+    if decision == ModerationRequestStatus.APPROVED:
+        existing_approved = await db.scalar(
+            select(WashModerationRequest).where(
+                WashModerationRequest.car_wash_id == request.car_wash_id,
+                WashModerationRequest.request_type == request.request_type,
+                WashModerationRequest.status == ModerationRequestStatus.APPROVED,
+                WashModerationRequest.id != request.id,
+            )
+        )
+        if existing_approved is not None:
+            request.status = ModerationRequestStatus.REJECTED
+            request.reviewed_by_user_id = user.id
+            request.review_note = payload.note or "Superseded by an existing approved request"
+            request.reviewed_at = datetime.now(UTC)
+            wash.company_id = existing_approved.company_id
+            wash.is_integrated = True
+            wash.is_active = True
+            wash.lifecycle_status = WashLifecycleStatus.ACTIVE
+            add_audit(
+                db,
+                event_type="admin.wash.approval_reconciled",
+                entity_type="wash_moderation_request",
+                entity_id=request.id,
+                actor_user_id=user.id,
+                data={"car_wash_id": str(wash.id), "request_type": request.request_type},
+            )
+            await db.commit()
+            await db.refresh(existing_approved)
+            return existing_approved
     request.status = decision
     request.reviewed_by_user_id = user.id
     request.review_note = payload.note
