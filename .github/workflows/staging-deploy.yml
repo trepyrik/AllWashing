@@ -1,0 +1,51 @@
+name: Deploy staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Full 40-character Git SHA already published to the registry
+        required: true
+        type: string
+      smoke_test:
+        description: Run public staging smoke test after rollout
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: allwashing-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Validate immutable release identifier
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
+      - uses: webfactory/ssh-agent@v0.9.1
+        with:
+          ssh-private-key: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+      - name: Deploy with remote backup and one migration job
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          STAGING_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          STAGING_USER: ${{ secrets.STAGING_SSH_USER }}
+          STAGING_PATH: ${{ secrets.STAGING_DEPLOY_PATH }}
+          STAGING_API_URL: ${{ inputs.smoke_test && secrets.STAGING_API_URL || '' }}
+          STAGING_CUSTOMER_URL: ${{ secrets.STAGING_CUSTOMER_URL }}
+          STAGING_ADMIN_URL: ${{ secrets.STAGING_ADMIN_URL }}
+        run: |
+          ssh -o StrictHostKeyChecking=accept-new "$STAGING_USER@$STAGING_HOST" \
+            "cd '$STAGING_PATH' && IMAGE_TAG='$IMAGE_TAG' APP_VERSION='$IMAGE_TAG' GIT_SHA='$IMAGE_TAG' STAGING_API_URL='$STAGING_API_URL' STAGING_CUSTOMER_URL='$STAGING_CUSTOMER_URL' STAGING_ADMIN_URL='$STAGING_ADMIN_URL' ./scripts/deploy-staging.sh"
+      - name: Record deployment identity
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: echo "Staging deployed immutable SHA $IMAGE_TAG"

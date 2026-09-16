@@ -15,6 +15,7 @@ from app.core.correlation import normalize_or_create_request_id, reset_request_i
 from app.core.database import engine
 from app.core.errors import DomainError
 from app.core.logging import configure_logging
+from app.core.metrics import metrics
 from app.core.rate_limit import SensitiveRequestRateLimitMiddleware
 from app.core.redis_client import close_redis
 from app.integrations.payment_provider.factory import ensure_payment_startup_ready
@@ -69,6 +70,11 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
                 status_code=response.status_code,
                 duration_ms=round((perf_counter() - started_at) * 1000, 2),
             )
+            metrics.observe_request(
+                route=request.url.path,
+                status_code=response.status_code,
+                duration_seconds=perf_counter() - started_at,
+            )
             return response
         except Exception:
             logger.exception(
@@ -77,6 +83,11 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
                 route=request.url.path,
                 status_code=500,
                 duration_ms=round((perf_counter() - started_at) * 1000, 2),
+            )
+            metrics.observe_request(
+                route=request.url.path,
+                status_code=500,
+                duration_seconds=perf_counter() - started_at,
             )
             raise
         finally:
@@ -98,7 +109,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
+    version=settings.build_version,
     lifespan=lifespan,
 )
 app.add_middleware(SensitiveRequestRateLimitMiddleware)
@@ -160,7 +171,7 @@ app.include_router(payment_account_owner_router, prefix="/api/v1")
 app.include_router(payment_methods_router, prefix="/api/v1")
 app.include_router(payment_webhook_router, prefix="/api/v1")
 app.include_router(payment_refund_admin_router, prefix="/api/v1")
-if not settings.is_production:
+if settings.env in {AppEnvironment.DEVELOPMENT, AppEnvironment.TEST}:
     app.include_router(payment_dev_router, prefix="/api/v1")
 app.include_router(payments_router, prefix="/api/v1")
 app.include_router(reservations_router, prefix="/api/v1")

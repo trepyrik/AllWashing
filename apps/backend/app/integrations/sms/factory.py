@@ -7,7 +7,9 @@ from app.integrations.sms.smsby import SmsByProvider
 
 def _build_provider(name: str, config: Settings) -> SmsProvider:
     if name == "fake":
-        if config.env in {AppEnvironment.STAGING, AppEnvironment.PRODUCTION}:
+        if config.env == AppEnvironment.PRODUCTION or (
+            config.env == AppEnvironment.STAGING and not config.staging_allow_fake_sms
+        ):
             raise RuntimeError("Fake SMS delivery is forbidden in staging and production")
         return FakeSmsProvider()
     if name == "smsby":

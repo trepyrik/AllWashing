@@ -9,7 +9,10 @@ from app.integrations.equipment.gateway import GatewayEquipmentProvider
 @lru_cache
 def get_equipment_provider() -> EquipmentProvider:
     settings = get_settings()
-    if settings.equipment_provider == "fake" and not settings.is_deployment_environment:
+    if settings.equipment_provider == "fake" and (
+        not settings.is_deployment_environment
+        or (settings.is_staging and settings.staging_allow_fake_equipment)
+    ):
         return FakeEquipmentProvider()
     if settings.equipment_provider == "fake":
         raise RuntimeError("Fake equipment provider is forbidden outside development and test")

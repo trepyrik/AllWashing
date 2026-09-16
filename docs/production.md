@@ -7,6 +7,11 @@ the private Compose PostgreSQL/Redis services; a real production environment mus
 production payment mode, and TLS-authenticated Redis (`rediss://`) or an equivalent managed service.
 Never commit the resulting file or certificates.
 
+For the separate staging rollout, use [`docs/staging.md`](staging.md),
+`.env.staging.example`, and `docker-compose.staging.yml`. This production-like stack adds the
+private gateway/data networks, configurable HTTPS proxy template, immutable SHA images, and the
+single migration job used by staging.
+
 ## Environment policy
 
 `APP_ENV=development` is the only environment that permits fake SMS, email, payment, equipment,

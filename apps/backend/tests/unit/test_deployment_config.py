@@ -75,6 +75,29 @@ def test_production_requires_tls_authenticated_redis() -> None:
     assert "rediss" in reason
 
 
+def test_staging_rejects_production_database_name() -> None:
+    settings = ready_settings(
+        database_url="postgresql+asyncpg://app:db-password@postgres.internal:5432/allwashing_production"
+    )
+    ready, reason = deployment_configuration_readiness(settings)
+    assert ready is False
+    assert "production database" in reason
+
+
+def test_production_rejects_staging_database_name() -> None:
+    settings = ready_settings(
+        env="production",
+        database_url="postgresql+asyncpg://app:db-password@postgres.internal:5432/allwashing_staging",
+        payment_provider="external",
+        payment_provider_mode="production",
+        payment_provider_api_key="provider-key",  # gitleaks:allow
+        payment_provider_webhook_secret="webhook-secret",  # gitleaks:allow
+    )
+    ready, reason = deployment_configuration_readiness(settings)
+    assert ready is False
+    assert "staging database" in reason
+
+
 def test_staging_rejects_fake_payment_configuration() -> None:
     settings = ready_settings(
         env="staging",
@@ -86,6 +109,22 @@ def test_staging_rejects_fake_payment_configuration() -> None:
     ready, reason = deployment_configuration_readiness(settings)
     assert ready is False
     assert "Fake providers" in reason
+
+
+def test_staging_explicit_non_payment_policy_allows_controlled_fakes() -> None:
+    settings = ready_settings(
+        sms_provider="fake",
+        email_provider="fake",
+        payment_provider="fake",
+        allow_fake_payment_provider=True,
+        fake_payment_webhook_secret="staging-fake-secret",  # gitleaks:allow
+        staging_allow_fake_sms=True,
+        staging_allow_fake_email=True,
+        staging_non_payment_acceptance=True,
+    )
+    ready, reason = deployment_configuration_readiness(settings)
+    assert ready is True
+    assert reason == "deployment configuration ready"
 
 
 def test_local_defaults_remain_usable() -> None:

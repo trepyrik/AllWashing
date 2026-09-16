@@ -15,7 +15,9 @@ from app.modules.payment_accounts.resolver import runtime_account_mode
 def get_payment_provider() -> PaymentProvider:
     settings = get_settings()
     if settings.payment_provider == "fake":
-        if settings.is_deployment_environment:
+        if settings.is_production or (
+            settings.is_staging and not settings.staging_non_payment_acceptance
+        ):
             raise RuntimeError("FakePaymentProvider is forbidden outside development and test")
         return FakePaymentProvider()
     raise RuntimeError(f"Unsupported payment provider: {settings.payment_provider}")
@@ -35,7 +37,9 @@ async def get_payment_provider_for_account(
         raise PaymentAccountEnvironmentMismatch()
     credentials = await credential_resolver.resolve(account.credential_reference)
     if account.provider == "fake":
-        if config.is_deployment_environment:
+        if config.is_production or (
+            config.is_staging and not config.staging_non_payment_acceptance
+        ):
             raise PaymentAccountEnvironmentMismatch()
         return FakePaymentProvider()
     if account.provider == "bepaid":
@@ -56,7 +60,9 @@ async def get_payment_provider_for_account(
 def payment_configuration_readiness(settings: Settings | None = None) -> tuple[bool, str]:
     config = settings or get_settings()
     if config.payment_provider == "fake":
-        if config.is_deployment_environment:
+        if config.is_production or (
+            config.is_staging and not config.staging_non_payment_acceptance
+        ):
             return False, "Fake payment provider is forbidden"
         return True, "ready"
     if config.payment_provider == "bepaid":

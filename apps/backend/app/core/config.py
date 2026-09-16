@@ -49,6 +49,14 @@ class Settings(BaseSettings):
         default=AppEnvironment.DEVELOPMENT,
         validation_alias=AliasChoices("APP_ENV", "BACKEND_APP_ENV", "BACKEND_ENV", "env"),
     )
+    build_version: str = Field(
+        default="dev",
+        validation_alias=AliasChoices("APP_VERSION", "BACKEND_APP_VERSION", "build_version"),
+    )
+    git_sha: str = Field(
+        default="unknown",
+        validation_alias=AliasChoices("GIT_SHA", "APP_GIT_SHA", "BACKEND_GIT_SHA", "git_sha"),
+    )
     secret_key: SecretStr = Field(repr=False, exclude=True)
     database_url: str = "postgresql+asyncpg://allwashing:change-me@localhost:5432/allwashing"
     db_pool_size: int = Field(default=5, ge=1, le=100)
@@ -64,6 +72,11 @@ class Settings(BaseSettings):
     cors_origins: str = ""
     auth_dev_code: str | None = None
     dev_auth_diagnostics: bool = False
+    staging_allow_fake_sms: bool = False
+    staging_allow_fake_email: bool = False
+    staging_non_payment_acceptance: bool = False
+    staging_allow_fake_equipment: bool = False
+    metrics_token: SecretStr | None = Field(default=None, repr=False, exclude=True)
     sms_provider: str = "fake"
     sms_primary_provider: str = "smsby"
     sms_secondary_provider: str | None = None
@@ -390,6 +403,11 @@ def deployment_configuration_readiness(settings: Settings | None = None) -> tupl
     database = urlsplit(config.database_url)
     if _is_local_hostname(database.hostname):
         return False, "Database URL must not use a local host outside development and test"
+    database_name = database.path.strip("/").lower()
+    if config.is_staging and any(marker in database_name for marker in ("prod", "production")):
+        return False, "Staging database URL must not target a production database"
+    if config.is_production and "staging" in database_name:
+        return False, "Production database URL must not target a staging database"
 
     redis = urlsplit(config.redis_url)
     if _is_local_hostname(redis.hostname):
@@ -405,10 +423,17 @@ def deployment_configuration_readiness(settings: Settings | None = None) -> tupl
         return False, "Account public base URL must use HTTPS outside development and test"
 
     fake_components = {
-        "SMS": config.sms_provider == "fake",
-        "email": config.email_provider == "fake",
-        "payment": config.payment_provider == "fake" or config.allow_fake_payment_provider,
-        "equipment": config.equipment_provider == "fake",
+        "SMS": config.sms_provider == "fake"
+        and not (config.is_staging and config.staging_allow_fake_sms),
+        "email": config.email_provider == "fake"
+        and not (config.is_staging and config.staging_allow_fake_email),
+        "payment": (
+            config.payment_provider == "fake"
+            and not (config.is_staging and config.staging_non_payment_acceptance)
+        )
+        or (config.payment_provider != "fake" and config.allow_fake_payment_provider),
+        "equipment": config.equipment_provider == "fake"
+        and not (config.is_staging and config.staging_allow_fake_equipment),
     }
     forbidden = [name for name, is_fake in fake_components.items() if is_fake]
     if forbidden:

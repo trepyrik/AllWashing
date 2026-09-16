@@ -1,10 +1,13 @@
 import asyncio
+import hmac
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, select, text
 
 from app.core.config import AppEnvironment, get_settings
 from app.core.database import SessionFactory
+from app.core.metrics import metrics
 from app.core.redis_client import get_redis
 from app.integrations.payment_provider.factory import payment_configuration_readiness
 from app.integrations.sms.factory import sms_configuration_readiness
@@ -28,7 +31,40 @@ DEMO_WASH_NAMES = (
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "allwashing-backend"}
+    settings = get_settings()
+    return {
+        "status": "ok",
+        "service": "allwashing-backend",
+        "environment": settings.env.value,
+        "version": settings.build_version,
+    }
+
+
+@router.get("/version")
+async def version() -> dict[str, str]:
+    settings = get_settings()
+    return {
+        "service": "allwashing-backend",
+        "environment": settings.env.value,
+        "version": settings.build_version,
+        "git_sha": settings.git_sha,
+    }
+
+
+@router.get("/metrics", include_in_schema=False)
+async def metrics_endpoint(
+    x_metrics_token: str | None = Header(default=None),
+) -> PlainTextResponse:
+    settings = get_settings()
+    if settings.is_deployment_environment:
+        expected = settings.metrics_token
+        if (
+            expected is None
+            or not x_metrics_token
+            or not hmac.compare_digest(x_metrics_token, expected.get_secret_value())
+        ):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return PlainTextResponse(metrics.render_prometheus(), media_type="text/plain; version=0.0.4")
 
 
 @router.get("/ready")

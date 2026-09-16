@@ -1,0 +1,75 @@
+name: Build staging images
+
+on:
+  workflow_dispatch:
+    inputs:
+      push_images:
+        description: Push immutable images to the configured registry
+        required: true
+        type: boolean
+        default: false
+      registry:
+        description: Container registry/repository prefix
+        required: true
+        type: string
+        default: ghcr.io/trepyrik
+      registry_host:
+        description: Registry host used for login
+        required: true
+        type: string
+        default: ghcr.io
+      staging_api_url:
+        description: HTTPS API origin compiled into frontend images
+        required: true
+        type: string
+        default: https://api.staging.example.com
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+      IMAGE_PREFIX: ${{ inputs.registry }}/allwashing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.1"
+          channel: stable
+          cache: true
+      - name: Build immutable Flutter Web assets
+        working-directory: apps/mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter build web --release --no-web-resources-cdn \
+            --dart-define=API_BASE_URL=${{ inputs.staging_api_url }}
+          printf '%s' "$IMAGE_TAG" > build/web/.allwashing-source-fingerprint
+      - name: Log in to registry
+        if: inputs.push_images
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ inputs.registry_host }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build SHA-tagged images
+        run: |
+          docker build -f apps/backend/Dockerfile.staging \
+            -t "$IMAGE_PREFIX-backend:$IMAGE_TAG" apps/backend
+          docker build --build-arg VITE_API_BASE_URL=${{ inputs.staging_api_url }} \
+            -t "$IMAGE_PREFIX-web:$IMAGE_TAG" apps/web
+          docker build -f apps/mobile/Dockerfile \
+            --build-arg SOURCE_FINGERPRINT="$IMAGE_TAG" \
+            -t "$IMAGE_PREFIX-mobile-web:$IMAGE_TAG" apps/mobile
+          docker build -f services/wash-gateway/Dockerfile.staging \
+            -t "$IMAGE_PREFIX-gateway:$IMAGE_TAG" services/wash-gateway
+      - name: Push immutable images
+        if: inputs.push_images
+        run: |
+          docker push "$IMAGE_PREFIX-backend:$IMAGE_TAG"
+          docker push "$IMAGE_PREFIX-web:$IMAGE_TAG"
+          docker push "$IMAGE_PREFIX-mobile-web:$IMAGE_TAG"
+          docker push "$IMAGE_PREFIX-gateway:$IMAGE_TAG"

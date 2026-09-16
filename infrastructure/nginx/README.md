@@ -9,3 +9,7 @@ The proxy is the only published application entrypoint in `docker-compose.produc
 PostgreSQL, Redis, backend, worker, and frontend services stay on the private Compose network.
 The backend trusts forwarded client IPs only when the proxy address is explicitly listed in
 `BACKEND_TRUSTED_PROXY_IPS`.
+
+The staging stack uses `staging.conf.template` and substitutes `CUSTOMER_HOST`, `ADMIN_HOST`,
+and `API_HOST` at container start. Certificates are mounted read-only; no certificate or private
+key belongs in Git.
