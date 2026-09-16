@@ -145,6 +145,11 @@ async def _claim_next_command(
         command.status = EquipmentCommandStatus.CANCELLED
         command.last_error = "wash_session_missing"
         return True, None
+    station = await db.get(WashStation, command.station_id)
+    if station is None:
+        command.status = EquipmentCommandStatus.CANCELLED
+        command.last_error = "station_missing"
+        return True, None
     top_up = None
     if command.command_type == EquipmentCommandType.ADD_CREDIT:
         top_up = await db.scalar(
@@ -169,7 +174,6 @@ async def _claim_next_command(
         return True, None
 
     if top_up is not None:
-        station = await db.get(WashStation, session.station_id)
         if (
             session.status
             not in {WashSessionStatus.STARTED, WashSessionStatus.ACTIVE, WashSessionStatus.PAUSED}
@@ -188,6 +192,12 @@ async def _claim_next_command(
                 top_up=top_up,
             )
             return True, None
+
+    command.payload = {
+        **command.payload,
+        # The mapping is server-owned; clients never select a controller channel.
+        "controller_station_id": station.controller_station_id,
+    }
 
     if command.status == EquipmentCommandStatus.DISPATCHED:
         _mark_unknown_execution(

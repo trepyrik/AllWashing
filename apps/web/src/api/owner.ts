@@ -6,6 +6,7 @@ import type {
   Company,
   CompanyCreatePayload,
   DashboardSummary,
+  EquipmentOperational,
   ModerationRequest,
   QrIssueResponse,
   Station,
@@ -51,6 +52,14 @@ export const ownerApi = {
     return (
       await api.post<QrIssueResponse>(`/api/v1/owner/stations/${stationId}/qr`)
     ).data
+  },
+
+  async equipment(): Promise<EquipmentOperational[]> {
+    return (await api.get<EquipmentOperational[]>('/api/v1/owner/equipment')).data
+  },
+
+  async adminEquipment(): Promise<EquipmentOperational[]> {
+    return (await api.get<EquipmentOperational[]>('/api/v1/admin/owner/equipment')).data
   },
 
   async catalog(): Promise<CarWash[]> {

@@ -157,6 +157,12 @@ class Settings(BaseSettings):
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
     equipment_command_max_attempts: int = Field(default=3, ge=1, le=20)
     equipment_command_claim_seconds: int = Field(default=30, ge=5, le=3600)
+    equipment_gateway_url: AnyHttpUrl = AnyHttpUrl("http://wash-gateway:8100")
+    equipment_gateway_id: str = "demo-gateway-1"
+    equipment_gateway_auth_token: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    equipment_gateway_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    equipment_gateway_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
+    equipment_heartbeat_timeout_seconds: int = Field(default=45, ge=10, le=3600)
 
     @property
     def is_staging(self) -> bool:
@@ -299,6 +305,11 @@ class Settings(BaseSettings):
                     missing.append("PAYMENT_PROVIDER_WEBHOOK_SECRET")
             if missing:
                 raise ValueError("Missing mandatory payment configuration: " + ", ".join(missing))
+        if self.equipment_provider == "gateway" and (
+            self.equipment_gateway_auth_token is None
+            or not self.equipment_gateway_auth_token.get_secret_value()
+        ):
+            raise ValueError("Gateway equipment provider requires gateway service authentication")
         return self
 
     @staticmethod

@@ -21,6 +21,9 @@ class StationResponse(BaseModel):
     status: str
     active_tariff_version_id: UUID | None
     supports_add_credit: bool = False
+    equipment_status: str = "UNKNOWN"
+    equipment_config: dict[str, str | int | bool | None] = {}
+    last_seen_at: datetime | None = None
 
 
 class CarWashResponse(BaseModel):

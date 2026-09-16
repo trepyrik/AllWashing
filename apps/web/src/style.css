@@ -118,6 +118,11 @@ input:focus, select:focus { border-color: #1268e5; box-shadow: 0 0 0 4px rgb(18 
 .station-reserved { background: #fff7df; color: #92400e; }
 .station-busy { background: #fff0f0; color: #9f1d1d; }
 .station-offline, .station-disabled { background: #eef1f5; color: #475467; }
+.equipment-table { display: grid; gap: 1px; padding: 0; overflow: hidden; }
+.equipment-row { display: grid; grid-template-columns: 1.2fr 1fr 1.4fr; gap: 1rem; padding: 1rem 1.25rem; background: white; }
+.equipment-row > div { display: grid; gap: .25rem; align-content: center; }
+.equipment-row small { color: #667085; }
+@media (max-width: 900px) { .equipment-row { grid-template-columns: 1fr; } }
 .tariff-row > span { font-weight: 700; white-space: nowrap; }
 .tariff-row small { font-size: 11px; }
 

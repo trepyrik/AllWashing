@@ -39,6 +39,7 @@ async function logout() {
         <nav class="owner-nav" aria-label="Навигация кабинета">
           <RouterLink to="/owner" exact-active-class="is-active">Обзор</RouterLink>
           <RouterLink to="/owner/objects" active-class="is-active">Управление</RouterLink>
+          <RouterLink to="/owner/equipment" active-class="is-active">Оборудование</RouterLink>
           <RouterLink to="/owner/moderation" active-class="is-active">Модерация</RouterLink>
           <RouterLink v-if="['PLATFORM_ADMIN', 'SUPER_ADMIN'].includes(auth.user?.role ?? '')" to="/owner/payments" active-class="is-active">Платежи</RouterLink>
           <RouterLink v-if="['PLATFORM_ADMIN', 'SUPER_ADMIN'].includes(auth.user?.role ?? '')" to="/owner/subscriptions" active-class="is-active">Подписки</RouterLink>

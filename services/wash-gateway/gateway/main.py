@@ -1,19 +1,10 @@
-import asyncio
-import os
+import uvicorn
 
-from gateway.store import CommandStore
+from gateway.api import GatewaySettings, create_app
 
-
-async def main() -> None:
-    gateway_id = os.getenv("GATEWAY_ID", "demo-gateway-1")
-    interval = int(os.getenv("GATEWAY_POLL_INTERVAL_SECONDS", "5"))
-    database_path = os.getenv("GATEWAY_DATABASE_PATH", "/data/gateway.sqlite3")
-    CommandStore(database_path)
-    print(f"Gateway {gateway_id} started; demo polling interval={interval}s")
-    while True:
-        # Sprint 5: authenticate and fetch signed equipment commands from backend.
-        await asyncio.sleep(interval)
+settings = GatewaySettings.from_env()
+app = create_app(settings)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    uvicorn.run(app, host="0.0.0.0", port=8100, log_level="info")

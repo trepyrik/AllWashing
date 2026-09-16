@@ -118,6 +118,29 @@ export type QrResolveResponse = {
   allowed_top_up_amounts_minor: number[]
 }
 
+export type EquipmentOperational = {
+  station_id: string
+  car_wash_id: string
+  station_number: number
+  station_name: string | null
+  controller_station_id: string | null
+  gateway_id: string | null
+  gateway_status: string
+  controller_status: string
+  station_status: string
+  last_heartbeat_at: string | null
+  last_command: {
+    command_id: string
+    operation: string
+    status: string
+    outcome: string | null
+    wash_session_id: string
+    created_at: string
+    executed_at: string | null
+    last_error: string | null
+  } | null
+}
+
 export type ModerationRequest = {
   id: string
   car_wash_id: string

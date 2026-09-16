@@ -364,6 +364,7 @@ async def test_authorization_does_not_credit_and_trusted_webhook_creates_one_saf
         "created_at",
         "expires_at",
         "idempotency_key",
+        "request_id",
     }
     assert operation is None
     async with SessionFactory() as db:

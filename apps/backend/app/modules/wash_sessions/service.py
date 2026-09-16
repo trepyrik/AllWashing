@@ -57,6 +57,7 @@ async def create_initial_session_and_command(
         "created_at": now.isoformat(),
         "expires_at": expires_at.isoformat(),
         "idempotency_key": idempotency_key,
+        "request_id": f"equipment:{command_id}",
     }
     command = EquipmentCommand(
         id=command_id,

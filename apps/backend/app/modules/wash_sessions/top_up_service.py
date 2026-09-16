@@ -369,6 +369,7 @@ async def authorize_top_up_and_create_command(
         "created_at": now.isoformat(),
         "expires_at": command.expires_at.isoformat(),
         "idempotency_key": command.idempotency_key,
+        "request_id": f"equipment:{command.id}",
     }
     top_up.equipment_command_id = command.id
     top_up.status = WashSessionTopUpStatus.CREDIT_PENDING

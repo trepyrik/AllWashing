@@ -6,7 +6,12 @@ build-backend = "hatchling.build"
 name = "allwashing-wash-gateway"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
-dependencies = ["httpx>=0.28,<1"]
+dependencies = [
+  "fastapi>=0.139,<0.140",
+  "httpx>=0.28,<1",
+  "pydantic>=2.13,<3",
+  "uvicorn[standard]>=0.35,<0.36",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=9,<10", "ruff>=0.12,<1"]

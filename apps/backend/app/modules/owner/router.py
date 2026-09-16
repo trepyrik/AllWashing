@@ -46,6 +46,10 @@ from app.modules.car_washes.schemas import (
     TariffVersionCreate,
     TariffVersionResponse,
 )
+from app.modules.equipment.gateway_router import (
+    EquipmentOperationalResponse,
+    list_operational_equipment,
+)
 from app.modules.payments.models import PaymentStatus, PaymentTransaction
 from app.modules.users.models import User, UserRole
 
@@ -173,6 +177,16 @@ async def dashboard(db: Db, user: OwnerUser) -> OwnerDashboardResponse:
             or 0
         ),
     )
+
+
+@router.get("/equipment", response_model=list[EquipmentOperationalResponse])
+async def equipment_status(db: Db, user: OwnerUser) -> list[EquipmentOperationalResponse]:
+    return await list_operational_equipment(db, company_ids=await _visible_company_ids(db, user))
+
+
+@admin_router.get("/equipment", response_model=list[EquipmentOperationalResponse])
+async def admin_equipment_status(db: Db, user: AdminUser) -> list[EquipmentOperationalResponse]:
+    return await list_operational_equipment(db)
 
 
 @router.get("/car-washes", response_model=list[OwnerCarWashOverview])

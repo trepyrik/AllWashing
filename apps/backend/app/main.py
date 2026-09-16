@@ -22,6 +22,7 @@ from app.integrations.sms.factory import ensure_sms_startup_ready
 from app.modules.auth.dev_router import router as auth_dev_router
 from app.modules.auth.router import router as auth_router
 from app.modules.car_washes.router import router as car_washes_router
+from app.modules.equipment.gateway_router import router as equipment_gateway_router
 from app.modules.health.router import router as health_router
 from app.modules.owner.router import admin_router as owner_admin_router
 from app.modules.owner.router import router as owner_router
@@ -146,6 +147,7 @@ async def unexpected_error_handler(_: Request, exc: Exception) -> JSONResponse:
 
 
 app.include_router(health_router)
+app.include_router(equipment_gateway_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 if settings.env == AppEnvironment.DEVELOPMENT and settings.dev_auth_diagnostics:
     app.include_router(auth_dev_router, prefix="/api/v1")

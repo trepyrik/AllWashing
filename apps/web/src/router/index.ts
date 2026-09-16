@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import OwnerLayout from '@/layouts/OwnerLayout.vue'
 import DashboardView from '@/views/DashboardView.vue'
+import EquipmentView from '@/views/EquipmentView.vue'
 import ClientQrView from '@/views/ClientQrView.vue'
 import LoginView from '@/views/LoginView.vue'
 import LocalAcceptanceView from '@/views/LocalAcceptanceView.vue'
@@ -26,6 +27,7 @@ export const router = createRouter({
       children: [
         { path: '', name: 'owner', component: DashboardView },
         { path: 'objects', name: 'owner-objects', component: ObjectsView },
+        { path: 'equipment', name: 'owner-equipment', component: EquipmentView },
         { path: 'moderation', name: 'owner-moderation', component: ModerationView },
         { path: 'payments', name: 'admin-payments', component: PaymentStatusView, meta: { adminOnly: true } },
         { path: 'subscriptions', name: 'admin-subscriptions', component: SubscriptionsView, meta: { adminOnly: true } },
