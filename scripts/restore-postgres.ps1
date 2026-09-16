@@ -39,22 +39,22 @@ if ($TargetDatabase -eq $connection.SourceDatabase) {
 
 $env:PGPASSWORD = $connection.Password
 try {
-    $createSql = "SELECT 'CREATE DATABASE \"$TargetDatabase\"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$TargetDatabase')\gexec"
-    & $psql --set=ON_ERROR_STOP=1 --host=$connection.Host --port=$connection.Port `
-        --username=$connection.User --dbname=postgres --command=$createSql
-    if ($LASTEXITCODE -ne 0) { throw "Unable to create or verify target database" }
-
-    $restoreArgs = @("--exit-on-error", "--no-owner", "--no-privileges", "--dbname=$TargetDatabase", $BackupFile)
-    if ($AllowExistingTarget) {
-        $restoreArgs = @("--clean", "--if-exists") + $restoreArgs
-    } else {
-        $existing = & $psql --tuples-only --no-align --host=$connection.Host --port=$connection.Port `
-            --username=$connection.User --dbname=postgres --command="SELECT 1 FROM pg_database WHERE datname = '$TargetDatabase'"
-        if ($LASTEXITCODE -ne 0) { throw "Unable to inspect target database" }
-        if ($existing.Trim() -eq "1") {
+    $existing = & $psql --tuples-only --no-align --host=$($connection.Host) --port=$($connection.Port) `
+        --username=$($connection.User) --dbname=postgres --command="SELECT 1 FROM pg_database WHERE datname = '$TargetDatabase'"
+    if ($LASTEXITCODE -ne 0) { throw "Unable to inspect target database" }
+    $existingText = if ($null -eq $existing) { "" } else { [string]$existing }
+    if ($existingText.Trim() -eq "1") {
+        if (-not $AllowExistingTarget) {
             throw "Target database already exists; use a new validation name or explicitly pass -AllowExistingTarget"
         }
+    } else {
+        & $psql --set=ON_ERROR_STOP=1 --host=$($connection.Host) --port=$($connection.Port) `
+            --username=$($connection.User) --dbname=postgres --command="CREATE DATABASE `"$TargetDatabase`""
+        if ($LASTEXITCODE -ne 0) { throw "Unable to create target database" }
     }
+
+    $restoreArgs = @("--exit-on-error", "--no-owner", "--no-privileges", "--dbname=$TargetDatabase", $BackupFile)
+    if ($AllowExistingTarget) { $restoreArgs = @("--clean", "--if-exists") + $restoreArgs }
     & $pgRestore @restoreArgs
     if ($LASTEXITCODE -ne 0) { throw "pg_restore failed" }
 } finally {

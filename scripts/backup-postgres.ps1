@@ -38,8 +38,8 @@ $backupPath = Join-Path $directory "$($connection.Database)-$timestamp.dump"
 
 $env:PGPASSWORD = $connection.Password
 try {
-    & $pgDump.Source --format=custom --file=$backupPath --host=$connection.Host `
-        --port=$connection.Port --username=$connection.User --dbname=$connection.Database `
+    & $pgDump.Source --format=custom --file=$backupPath --host=$($connection.Host) `
+        --port=$($connection.Port) --username=$($connection.User) --dbname=$($connection.Database) `
         --no-owner --no-privileges
     if ($LASTEXITCODE -ne 0) { throw "pg_dump failed" }
 } finally {
