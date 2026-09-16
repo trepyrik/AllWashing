@@ -49,6 +49,9 @@ async def ready() -> dict[str, str]:
         async with asyncio.timeout(3):
             async with SessionFactory() as session:
                 await session.execute(text("SELECT 1"))
+                migration = await session.scalar(text("SELECT version_num FROM alembic_version"))
+                if migration is None:
+                    raise RuntimeError("Database migrations are not applied")
             await get_redis().ping()
     except Exception as exc:
         raise HTTPException(
@@ -58,6 +61,7 @@ async def ready() -> dict[str, str]:
     return {
         "status": "ready",
         "database": "ok",
+        "migrations": "ok",
         "redis": "ok",
         "payment_provider": "configured",
         "sms_provider": get_settings().sms_provider,

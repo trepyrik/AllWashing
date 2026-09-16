@@ -51,7 +51,16 @@ class Settings(BaseSettings):
     )
     secret_key: SecretStr = Field(repr=False, exclude=True)
     database_url: str = "postgresql+asyncpg://allwashing:change-me@localhost:5432/allwashing"
+    db_pool_size: int = Field(default=5, ge=1, le=100)
+    db_max_overflow: int = Field(default=10, ge=0, le=200)
+    db_pool_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    db_pool_recycle_seconds: int = Field(default=1800, ge=60, le=86_400)
     redis_url: str = "redis://localhost:6379/0"
+    redis_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
+    redis_socket_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    rate_limit_max_requests: int = Field(default=60, ge=1, le=10_000)
+    trusted_proxy_ips: str = ""
     cors_origins: str = ""
     auth_dev_code: str | None = None
     dev_auth_diagnostics: bool = False
@@ -148,6 +157,18 @@ class Settings(BaseSettings):
     equipment_command_ttl_seconds: int = Field(default=30, ge=5, le=3600)
     equipment_command_max_attempts: int = Field(default=3, ge=1, le=20)
     equipment_command_claim_seconds: int = Field(default=30, ge=5, le=3600)
+
+    @property
+    def is_staging(self) -> bool:
+        return self.env == AppEnvironment.STAGING
+
+    @property
+    def is_deployment_environment(self) -> bool:
+        return self.env in {AppEnvironment.STAGING, AppEnvironment.PRODUCTION}
+
+    @property
+    def trusted_proxy_ip_list(self) -> frozenset[str]:
+        return frozenset(item.strip() for item in self.trusted_proxy_ips.split(",") if item.strip())
 
     @field_validator("secret_key")
     @classmethod
@@ -330,6 +351,66 @@ class Settings(BaseSettings):
     @property
     def is_test(self) -> bool:
         return self.env == AppEnvironment.TEST
+
+
+_DEVELOPMENT_PLACEHOLDERS = frozenset(
+    {
+        "change-me",
+        "replace-with-at-least-32-random-characters",
+        "replace-with-random-development-secret",
+        "development-secret",
+        "development-only-fake-webhook-secret",
+    }
+)
+
+
+def deployment_configuration_readiness(settings: Settings | None = None) -> tuple[bool, str]:
+    """Validate deployment-only invariants without contacting optional providers."""
+    config = settings or get_settings()
+    if not config.is_deployment_environment:
+        return True, "development/test configuration"
+
+    secret = config.secret_key.get_secret_value().strip().lower()
+    if secret in _DEVELOPMENT_PLACEHOLDERS or any(
+        marker in secret for marker in ("change-me", "replace-with", "development-only")
+    ):
+        return False, "Application secret must be replaced outside development and test"
+
+    database = urlsplit(config.database_url)
+    if _is_local_hostname(database.hostname):
+        return False, "Database URL must not use a local host outside development and test"
+
+    redis = urlsplit(config.redis_url)
+    if _is_local_hostname(redis.hostname):
+        return False, "Redis URL must not use a local host outside development and test"
+    if config.env == AppEnvironment.PRODUCTION and redis.scheme != "rediss":
+        return False, "Production Redis URL must use rediss"
+    if redis.password is None:
+        return False, "Redis URL must include authentication outside development and test"
+
+    if config.account_public_base_url is None:
+        return False, "Account public base URL must be configured outside development and test"
+    if config.account_public_base_url.scheme != "https":
+        return False, "Account public base URL must use HTTPS outside development and test"
+
+    fake_components = {
+        "SMS": config.sms_provider == "fake",
+        "email": config.email_provider == "fake",
+        "payment": config.payment_provider == "fake" or config.allow_fake_payment_provider,
+        "equipment": config.equipment_provider == "fake",
+    }
+    forbidden = [name for name, is_fake in fake_components.items() if is_fake]
+    if forbidden:
+        return False, "Fake providers are forbidden outside development and test: " + ", ".join(
+            forbidden
+        )
+    return True, "deployment configuration ready"
+
+
+def ensure_deployment_startup_ready(settings: Settings | None = None) -> None:
+    ready, reason = deployment_configuration_readiness(settings)
+    if not ready:
+        raise RuntimeError(reason)
 
 
 @lru_cache

@@ -7,8 +7,8 @@ from app.integrations.email.smtp import SmtpEmailProvider
 def get_email_provider(settings: Settings | None = None) -> EmailProvider:
     config = settings or get_settings()
     if config.email_provider == "fake":
-        if config.is_production:
-            raise RuntimeError("Fake email delivery is forbidden in production")
+        if config.is_deployment_environment:
+            raise RuntimeError("Fake email delivery is forbidden outside development and test")
         return FakeEmailProvider()
     if config.email_provider == "smtp":
         return SmtpEmailProvider(config)

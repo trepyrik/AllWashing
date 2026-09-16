@@ -7,6 +7,9 @@ from app.integrations.equipment.fake import FakeEquipmentProvider
 
 @lru_cache
 def get_equipment_provider() -> EquipmentProvider:
-    if get_settings().equipment_provider == "fake":
+    settings = get_settings()
+    if settings.equipment_provider == "fake" and not settings.is_deployment_environment:
         return FakeEquipmentProvider()
-    raise RuntimeError(f"Unsupported equipment provider: {get_settings().equipment_provider}")
+    if settings.equipment_provider == "fake":
+        raise RuntimeError("Fake equipment provider is forbidden outside development and test")
+    raise RuntimeError(f"Unsupported equipment provider: {settings.equipment_provider}")

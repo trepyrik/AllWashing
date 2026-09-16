@@ -4,7 +4,18 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -273,8 +284,12 @@ class CatalogSyncRun(Base):
 class WashModerationRequest(Base):
     __tablename__ = "wash_moderation_requests"
     __table_args__ = (
-        UniqueConstraint(
-            "car_wash_id", "request_type", "status", name="uq_wash_moderation_request_state"
+        Index(
+            "uq_wash_moderation_request_pending",
+            "car_wash_id",
+            "request_type",
+            unique=True,
+            postgresql_where=text("status = 'PENDING'"),
         ),
     )
 

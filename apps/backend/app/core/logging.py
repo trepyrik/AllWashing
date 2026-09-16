@@ -5,6 +5,8 @@ from typing import Any
 import structlog
 from structlog.types import EventDict, Processor, WrappedLogger
 
+logger = structlog.get_logger()
+
 REDACTED = "[REDACTED]"
 SENSITIVE_LOG_KEY_CONCEPTS = frozenset(
     {

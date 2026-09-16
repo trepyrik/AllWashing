@@ -18,7 +18,17 @@ def get_redis() -> Redis:
     loop = asyncio.get_running_loop()
     client = _clients.get(loop)
     if client is None:
-        client = cast(Redis, Redis.from_url(get_settings().redis_url, decode_responses=True))
+        settings = get_settings()
+        client = cast(
+            Redis,
+            Redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_connect_timeout=settings.redis_connect_timeout_seconds,
+                socket_timeout=settings.redis_socket_timeout_seconds,
+                health_check_interval=30,
+            ),
+        )
         _clients[loop] = client
     return client
 
