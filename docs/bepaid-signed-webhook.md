@@ -145,9 +145,10 @@ The application applies a conservative body limit before cryptographic work. Pro
 must also enforce rate and concurrency protection at the reverse proxy/WAF without unpredictably
 blocking legitimate bePaid retries.
 
-## Deferred work
+## Current boundaries
 
-Checkout-token expiration notifications use a different top-level payload and are deliberately
-deferred; authorization transaction trust is the only inbound provider flow enabled here. Capture,
-void, refunds, production mode, saved cards, wallets, reconciliation, secret-manager integration,
-key rotation workflow, acquiring failover, and checkout UI remain out of scope.
+Checkout-token expiration notifications use a different top-level payload and remain deferred;
+authorization transaction trust is the inbound provider flow enabled here. Capture, void, refunds,
+and reconciliation are implemented as outbound durable operations described in the linked payment
+runbooks. Production mode, saved cards, wallets, secret-manager integration, key rotation workflow,
+and acquiring failover remain out of scope for this sandbox integration.

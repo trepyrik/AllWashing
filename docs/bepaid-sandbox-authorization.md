@@ -110,9 +110,14 @@ never authorize equipment.
 
 Status lookup is read-only in this task. It does not transition the payment domain state.
 
-## Intentionally deferred
+## Current boundaries
 
-Production credentials and mode, capture, void, refund/partial refund,
-saved-card/tokenization flows, Apple Pay, Google Pay, reconciliation workers, cloud secret loading,
-credential rotation, acquiring failover, and card-entry UI are not implemented. Unsupported adapter
-operations raise an explicit provider capability error and never fall back to the fake provider.
+This branch supports sandbox hosted authorization together with the existing durable capture, void,
+full-refund, settlement, and provider-status reconciliation workflows. Those workflows are described
+in [bePaid capture and void](bepaid-capture-void.md), [refund execution](bepaid-refund-execution.md),
+and [payment reconciliation](payment-provider-reconciliation.md).
+
+Production acquiring, saved-card/tokenization flows, Apple Pay, Google Pay, cloud secret loading,
+credential rotation, and acquiring failover remain outside this sandbox-only adapter. Unsupported
+provider capabilities raise an explicit error and never fall back to the fake provider. See
+[bePaid sandbox acceptance](bepaid-sandbox-acceptance.md) for the local and real-sandbox runbooks.

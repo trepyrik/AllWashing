@@ -70,7 +70,7 @@ disconnect, temporary provider response, malformed response, or other ambiguous 
 stored as `UNKNOWN`. Capture ambiguity never triggers a compensating void, and neither ambiguous
 operation marks the payment paid or cancelled.
 
-## Validation, audit, and deferred orchestration
+## Validation, audit, and orchestration
 
 Successful responses must contain the expected transaction type, successful status,
 authorization `parent_uid`, exact amount and currency, test-mode marker, tracking ID, and—when
@@ -81,11 +81,10 @@ persisted nor logged.
 Audit events record requested/succeeded/failed/unknown capture and void outcomes with safe IDs,
 amount, status, and provider code. Structured logs use the same safe metadata.
 
-Equipment execution currently stops at `CAPTURE_PENDING` after success or `CANCEL_PENDING` after a
-definitive start failure. It does not call bePaid directly. A later task will add the durable
-settlement outbox/worker that invokes these primitives and reconciles `UNKNOWN` operations.
+Equipment execution records `CAPTURE_PENDING` after a confirmed start or `CANCEL_PENDING` after a
+definitive start failure. The durable settlement worker claims the corresponding provider operation,
+calls bePaid outside the database transaction, and finalizes the state machine. Ambiguous outcomes
+remain unresolved until the GET-only reconciliation worker observes authoritative provider truth.
 
-Remaining risks include the absence of that reconciliation worker, no operation status lookup by a
-new capture/void UID after a lost response, sandbox-only credential resolution, and no production
-secret-manager integration. This foundation is not a claim of production readiness or PCI DSS
-compliance.
+The remaining boundary is sandbox-only credential resolution and no production secret-manager or
+acquiring setup. This is not a claim of production readiness or PCI DSS compliance.
